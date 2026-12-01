@@ -31,8 +31,9 @@ concurrency:
 jobs:
   notion-sync:
     name: notion-sync   # 필수 검사 아님
+    # 개인 레포에서는 꺼 둔다. 개인 Notion을 연결하면 레포 변수 NOTION_SYNC_ENABLED=true로 켠다
     # 수동 실행은 dev에서만 — 다른 브랜치의 스크립트 · ADR 파일로 비밀값을 쓰거나 dev의 ADR 행을 보관하지 않게 한다
-    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev'
+    if: vars.NOTION_SYNC_ENABLED == 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
