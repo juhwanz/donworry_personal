@@ -2,6 +2,12 @@
 
 사람과 AI 도구가 이 저장소에서 따르는 규칙.
 
+이 저장소는 팀 프로젝트 [team-sweethan/DonWorry](https://github.com/team-sweethan/DonWorry)를 가져온 주환의 개인 저장소다 (`origin` = `juhwanz/donworry_personal`).
+
+- 이슈 · PR · push는 개인 저장소에만 한다. `upstream`(팀 저장소)은 받아오기만 하고 push URL은 막아 둔다
+- 결정과 승인은 주환이 한다. 아래 "담당 · 소유 담당 · 합의"는 모듈 · 테이블의 경계를 가리키는 말로 남기고, 확인 상대는 모두 주환이다
+- 문서 안의 팀 저장소 이슈 · PR 링크는 과거 기록이다. 고치지 않는다
+
 ## 1. 정본 위치
 
 ### 작업별로 먼저 읽을 문서
@@ -14,7 +20,7 @@
 | DB 테이블 추가·변경 | [`docs/flyway/05-guide.md`](docs/flyway/05-guide.md) 1·5·6절, [`docs/erd/`](docs/erd/README.md) (작업 순서는 이 파일 4절) |
 | 다른 모듈 호출, 이벤트 발행·구독 | [`docs/modulith/04-dependency-and-events.md`](docs/modulith/04-dependency-and-events.md), [ADR-0012](docs/decisions/0012-payment-settlement-dependency.md) |
 | 모듈 안 클래스·패키지 배치 | [`docs/modulith/03-module-structure.md`](docs/modulith/03-module-structure.md) |
-| 코드 작성 (Lombok · `@Builder` · DTO · 에러 응답 · 트랜잭션 · 이름 · 테스트 작성 · 로그) | [`docs/conventions/02-code.md`](docs/conventions/02-code.md) — `합의` 항목은 따르고, `합의 전`은 초안이라 리뷰 대상이며, `보류`는 담당에게 묻는다 |
+| 코드 작성 (Lombok · `@Builder` · DTO · 에러 응답 · 트랜잭션 · 이름 · 테스트 작성 · 로그) | [`docs/conventions/02-code.md`](docs/conventions/02-code.md) — `합의` 항목은 따르고, `합의 전`은 초안이라 리뷰 대상이며, `보류`는 주환에게 묻는다 |
 | 내 모듈 기능 개발 | `docs/<모듈>/`이 있으면 그 README (예: [`docs/payment/`](docs/payment/README.md)). 없으면 현재 코드 |
 | AI 조사·FastAPI 연동 | [ADR-0009](docs/decisions/0009-ai-investigation-call-structure.md) (규칙은 이 파일 6절) |
 | CI 실패 | [`docs/ci/06-troubleshooting.md`](docs/ci/06-troubleshooting.md) |
@@ -29,23 +35,23 @@
 - 모듈 의존 방향 → 채택된 ADR과 각 모듈의 `allowedDependencies`. 기본 방향은 [ADR-0012](docs/decisions/0012-payment-settlement-dependency.md)에서 확인한다
 - 업무 흐름·상태값·외부 계약의 설계 의도 → 저장소의 채택된 ADR과 해당 업무 문서
 - 실제 구현 동작 → 현재 코드와 설정. 문서의 설명만으로 구현 여부를 판단하지 않는다
-- 담당·진행 상황 → GitHub Issue
+- 진행 상황 → 개인 저장소 GitHub Issue
 
 문서와 구현이 어긋나면 관련 파일·기준 커밋·영향 범위를 먼저 정리한다. 현재 구현을 설명하는 문서 오류인지, 설계 합의가 필요한 변경인지 구분한 뒤 수정한다. 코드에 구현되어 있다는 이유만으로 미합의 설계를 채택된 것으로 바꾸지 않는다.
 
-저장소에 근거가 없는 업무 정책, 미확정 ERD·모듈 계약은 추측하지 않고 담당자에게 확인한다.
+저장소에 근거가 없는 업무 정책, 미확정 ERD·모듈 계약은 추측하지 않고 주환에게 확인한다.
 
-정본 위치와 합의 기록 절차가 다른 문서의 안내와 충돌하면 이 파일의 기준을 따른다. 기존 문서의 Notion 정본·선행 반영 안내는 저장소 문서에 합의를 기록하는 절차로 대체한다. 단, 기존 업무 계약과 담당자 승인 요건은 유지한다.
+정본 위치와 합의 기록 절차가 다른 문서의 안내와 충돌하면 이 파일의 기준을 따른다. 기존 문서의 Notion 정본·선행 반영 안내는 저장소 문서에 합의를 기록하는 절차로 대체한다. 단, 기존 업무 계약은 유지하고 승인은 주환이 한다.
 
 문서 위치는 [`docs/README.md`](docs/README.md)에서 찾는다.
 
-Notion 자동 동기화는 별도 기능으로 유지한다. 자동 생성 페이지와 자동 구역은 직접 수정하지 않는다 ([CI 07](docs/ci/07-notion-sync.md)).
+Notion 자동 동기화는 개인 저장소에서 꺼 두었다 (레포 변수 `NOTION_SYNC_ENABLED=true`일 때만 실행). 켜면 자동 생성 페이지와 자동 구역은 직접 수정하지 않는다 ([CI 07](docs/ci/07-notion-sync.md)).
 
 ## 2. 결정됨 ≠ 구현됨 ≠ 검증됨
 
 | 상태 | 뜻 |
 | --- | --- |
-| 결정됨 | 채택된 ADR 또는 담당자 합의가 기록된 저장소 업무 문서에 명시됨 |
+| 결정됨 | 채택된 ADR 또는 주환의 결정이 기록된 저장소 업무 문서에 명시됨 |
 | 구현됨 | 해당 파일이 Git에 있음 |
 | 검증됨 | 명령을 돌려 통과한 결과가 있음 |
 
@@ -53,7 +59,9 @@ Notion 자동 동기화는 별도 기능으로 유지한다. 자동 생성 페�
 
 ## 3. 담당
 
-| 모듈 | 담당 |
+모든 모듈의 담당은 주환이다. 아래 표는 팀 프로젝트 시절의 원래 담당으로, 테이블 소유 · 물리 FK 규칙(4절)에서 "소유 담당"을 나누는 기준으로만 쓴다.
+
+| 모듈 | 원래 담당 |
 | --- | --- |
 | `identity` | P1 주환 (+ frontend) |
 | `fds` | P2 정후 |
@@ -67,7 +75,7 @@ Notion 자동 동기화는 별도 기능으로 유지한다. 자동 생성 페�
 - 다른 모듈은 `api/` 패키지만 쓴다. `entity/` · `repository/` 직접 참조 금지
 - 두 모듈이 서로 호출하면 안 된다 (순환). 역방향 알림은 커밋 후 이벤트로 보낸다
 - 이벤트 타입은 두 모듈 중 상대가 import해도 되는 쪽(의존 화살표를 받는 쪽)의 `api/`에 둔다 ([ADR-0012](docs/decisions/0012-payment-settlement-dependency.md)). 받는 쪽은 같은 이벤트가 두 번 와도 한 번만 반영한다 (멱등)
-- 모듈 간 의존 방향은 각 모듈 `package-info.java`의 `allowedDependencies`로 `ModularityTests`가 검사한다. 새 모듈 의존이 필요하면 ADR 개정(팀 합의) 후 목록에 추가한다. 테스트를 통과시키려고 목록부터 늘리지 않는다
+- 모듈 간 의존 방향은 각 모듈 `package-info.java`의 `allowedDependencies`로 `ModularityTests`가 검사한다. 새 모듈 의존이 필요하면 ADR을 개정한 뒤 목록에 추가한다. 테스트를 통과시키려고 목록부터 늘리지 않는다
 - 여러 모듈 데이터를 합치는 조회 API는 위층 모듈(예: `investigation`)에 둔다. 아래층이 위층을 호출하게 만들지 않는다
 - 같은 앱 안의 모듈끼리는 Java 호출. HTTP는 FastAPI · CakeShop과만
 - 모듈 안에서는 Controller → Service → Repository. Controller는 Repository·Entity를 직접 쓰지 않는다
@@ -84,7 +92,7 @@ Notion 자동 동기화는 별도 기능으로 유지한다. 자동 생성 페�
 - 테이블은 Flyway로만 바꾼다 (`ddl-auto: validate`). 이미 `dev`에 병합된 마이그레이션 파일은 고치지 않고 새 파일을 추가한다 (CI가 검사)
 - 마이그레이션 파일은 직접 이름 짓지 않고 `./gradlew newMigration -Pdesc=<snake_case>`로 만든다. 버전은 생성 시각(한국 시간, `Asia/Seoul` 고정) `V<yyyyMMdd_HHmmss>__<설명>.sql` ([ADR-0011](docs/decisions/0011-flyway-migration-versioning.md))
 - 한 마이그레이션은 하나의 배포 가능한 스키마 전환만 담는다. 서로 의존하는 마이그레이션은 같은 PR에 넣는다 (`out-of-order`는 순서를 보장하지 않는다)
-- 업무 테이블은 소유 담당이 자기 마이그레이션으로 추가 · 변경한다 (1차 MVP 초기 14개 테이블만 Issue #56에서 일괄 생성). 저장소 ERD에 없는 테이블·컬럼은 소유 담당에게 확인하고, 합의 내용을 저장소 문서에 기록한 뒤 추가한다. 설계 변경에 해당하면 8절에 따라 ADR을 작성한다
+- 업무 테이블은 소유 담당이 자기 마이그레이션으로 추가 · 변경한다 (1차 MVP 초기 14개 테이블만 Issue #56에서 일괄 생성). 저장소 ERD에 없는 테이블·컬럼은 주환에게 확인하고, 결정 내용을 저장소 문서에 기록한 뒤 추가한다. 설계 변경에 해당하면 8절에 따라 ADR을 작성한다
 - 테이블 이름은 복수, PK는 `BIGINT AUTO_INCREMENT`, 상태는 `VARCHAR`(EnumType.STRING), 시각은 UTC `DATETIME(6)`, 금액은 원 단위 `BIGINT` ([`docs/erd/` 1절](docs/erd/README.md#공통-규칙))
 - 작업 순서·로컬 DB 초기화 → [`docs/flyway/05-guide.md`](docs/flyway/05-guide.md), 오류 해결 → [`docs/flyway/06-troubleshooting.md`](docs/flyway/06-troubleshooting.md)
 
@@ -92,7 +100,7 @@ Notion 자동 동기화는 별도 기능으로 유지한다. 자동 생성 페�
 
 1. [`docs/flyway/05-guide.md`](docs/flyway/05-guide.md)를 먼저 읽는다
 2. 기존 스키마는 `backend/src/main/resources/db/migration/*.sql`을 버전 순으로 전부 읽어 확인한다. 특정 테이블은 그 이름이 나오는 파일을 모두 찾아 `CREATE`와 이후 `ALTER`를 합쳐 본다
-3. [`docs/erd/`](docs/erd/README.md)에서 내 소유 테이블·컬럼인지 확인한다. 문서에 없거나 비어 있으면 추측해서 만들지 말고 사람에게 확인한다. 다른 담당 소유 테이블이면 진행하지 않고 소유 담당 확인을 요청한다
+3. [`docs/erd/`](docs/erd/README.md)에서 내 소유 테이블·컬럼인지 확인한다. 문서에 없거나 비어 있으면 추측해서 만들지 말고 사람에게 확인한다. 다른 모듈 소유 테이블이면 진행하기 전에 주환에게 확인한다
 4. `./gradlew newMigration -Pdesc=<snake_case>`로 파일 생성 → SQL 작성 → Entity 작성 (컬럼 이름·타입을 SQL에 맞춤)
 5. `./gradlew check mariaDbTest`. 실행하지 못한 검사는 미검증으로 보고한다
 6. Gradle을 실행할 수 없는 환경에서만 아래 명령으로 버전을 만들고, `newMigration`이 넣는 머리말 주석을 그대로 붙인다. 시간대 옵션을 빼면 UTC로 찍혀 순서가 어긋난다
@@ -128,12 +136,12 @@ Notion 자동 동기화는 별도 기능으로 유지한다. 자동 생성 페�
 4. 문서와 코드가 충돌하면 고치기 전에 영향 범위부터 공유한다
 5. 바꾼 영역의 검사 명령 실행
 6. `dev`로 PR — 템플릿의 "미검증" 칸을 비우지 않는다
-7. `dev` → `main` 병합은 시연·마일스톤 때만 (팀 합의)
+7. `dev` → `main` 병합은 시연·배포 때만 (주환이 정한다)
 8. 작업을 마치면 이 형식으로 보고한다 (사람·AI 공통, PR 본문과 같은 항목)
    - 변경 파일과 무엇을 바꿨는지
    - 실행한 검사 명령과 결과
    - 실행하지 못한 검사 (미검증)
-   - 문서·코드에 답이 없어 사람이 정해야 할 것, 다른 담당 계약에 닿는 것
+   - 문서·코드에 답이 없어 사람이 정해야 할 것, 다른 모듈 계약에 닿는 것
 
 `main` · `dev`에 직접 push하지 않는다.
 
