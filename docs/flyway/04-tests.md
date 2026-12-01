@@ -71,6 +71,6 @@ Testcontainers는 **테스트 코드가 Docker 컨테이너를 직접 띄우고 
 - `build.gradle`에서 기본 `test`는 `mariadb` 태그를 **제외**하고, `mariaDbTest`는 그 태그**만** 실행합니다
 - Docker가 없는 팀원도 `check`는 막힘없이 돌릴 수 있게 하려는 분리입니다 (1차 CakeShop과 같은 방식)
 - CI는 두 가지를 모두 실행하므로, 로컬에서 `mariaDbTest`를 깜빡해도 PR에서 잡힙니다
-- 실패하면 CI 실행 화면의 Artifacts에서 `backend-test-reports`(테스트 리포트)를 내려받아 원인을 봅니다
+- 실패하면 CI 실행 화면의 Artifacts에서 `backend-mariadb-<묶음>-reports`(테스트 리포트)를 내려받아 원인을 봅니다
 
 다음: [05 작업 가이드](05-guide.md)

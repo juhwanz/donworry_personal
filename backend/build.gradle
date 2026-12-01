@@ -90,6 +90,20 @@ tasks.named('test') {
     useJUnitPlatform { excludeTags 'mariadb' }
 }
 
+// CI는 mariaDbTest를 모듈 묶음(shard)으로 나눠 여러 러너에서 동시에 돌린다.
+//   ./gradlew mariaDbTest                         전체 (로컬 기본)
+//   ./gradlew mariaDbTest -PmariaDbShard=identity 한 묶음만
+// 같은 모듈 테스트는 Spring 컨텍스트를 함께 쓰는 경우가 많아 모듈 단위로 묶는다.
+// rest는 이름 붙은 묶음을 뺀 나머지 전부라 새 모듈 테스트도 빠지지 않는다.
+def mariaDbShards = [
+        'identity'   : ['com.donworry.identity.*'],
+        'payment-fds': ['com.donworry.payment.*', 'com.donworry.fds.*'],
+]
+def mariaDbShard = providers.gradleProperty('mariaDbShard').getOrNull()
+if (mariaDbShard != null && mariaDbShard != 'rest' && !mariaDbShards.containsKey(mariaDbShard)) {
+    throw new GradleException("unknown mariaDbShard '${mariaDbShard}' (use: ${(mariaDbShards.keySet() + 'rest').join(', ')})")
+}
+
 tasks.register('mariaDbTest', Test) {
     group = 'verification'
     description = 'MariaDB 컨테이너로 Flyway 적용과 JPA validate를 검사한다 (Docker 필요).'
@@ -99,7 +113,15 @@ tasks.register('mariaDbTest', Test) {
     classpath = sourceSets.test.runtimeClasspath
     useJUnitPlatform { includeTags 'mariadb' }
     systemProperty 'user.timezone', 'UTC'
-    dependsOn 'settlementSeoulMariaDbTest'
+    if (mariaDbShard == 'rest') {
+        mariaDbShards.values().flatten().each { filter.excludeTestsMatching it }
+    } else if (mariaDbShard != null) {
+        mariaDbShards[mariaDbShard].each { filter.includeTestsMatching it }
+    }
+    // 한국 시간 정산 검사는 전체 실행과 rest 묶음에서만 돈다 (settlement는 rest 소속)
+    if (mariaDbShard == null || mariaDbShard == 'rest') {
+        dependsOn 'settlementSeoulMariaDbTest'
+    }
 }
 
 // #424: the existing CI mariaDbTest entry point also verifies P6 in a separate Korean-time JVM.

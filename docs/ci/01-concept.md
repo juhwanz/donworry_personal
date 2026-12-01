@@ -52,7 +52,7 @@ workflow (backend.yml)                  ← 작업 파일 하나. 언제 무엇�
 | job | 하나의 PC에서 순서대로 도는 step 묶음 | `backend`, `frontend`, `ai-server`, `docs` |
 | step | 명령 하나 (`run:`) 또는 미리 만든 동작 (`uses:`) | `./gradlew check`, `actions/checkout@v4` |
 | runner | job을 실행하는 **일회용 리눅스 PC** | `ubuntu-latest`. 끝나면 사라짐 |
-| artifact | runner가 사라지기 전에 남기는 결과 파일 | backend 실패 시 `backend-test-reports` |
+| artifact | runner가 사라지기 전에 남기는 결과 파일 | backend 실패 시 `backend-check-reports` · `backend-mariadb-<묶음>-reports` |
 | 필수 검사 | 통과해야 병합 버튼이 열리는 job | GitHub 저장소 설정(ruleset)에서 job 이름으로 등록 |
 
 ## 5. CI가 막는 것과 못 막는 것
