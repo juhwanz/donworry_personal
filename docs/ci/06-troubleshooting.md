@@ -120,7 +120,7 @@ Method <com.donworry...SomeController.list()> calls method <com.donworry...SomeR
 
 **해결**
 
-1. 실패한 실행 화면의 **Artifacts**에서 `backend-test-reports`를 내려받습니다
+1. 실패한 `mariadb (<묶음>)` job의 실행 화면 **Artifacts**에서 `backend-mariadb-<묶음>-reports`를 내려받습니다
 2. `reports/tests/mariaDbTest/index.html`을 열어 에러를 봅니다
 3. 문구에 따라 원인을 찾습니다
 
@@ -130,7 +130,7 @@ Method <com.donworry...SomeController.list()> calls method <com.donworry...SomeR
 | `Schema-validation: missing column` | Entity 컬럼이 migration에 없음 | [Flyway 06 A4](../flyway/06-troubleshooting.md#a4-entity에-있는-컬럼이-테이블에-없음) |
 | `Migration checksum mismatch` | 적용된 migration 수정 | [Flyway 06 A3](../flyway/06-troubleshooting.md#a3-적용된-migration-파일이-바뀜) |
 
-로컬에서 똑같이: Docker Desktop을 켜고 `backend/`에서 `./gradlew mariaDbTest`
+로컬에서 똑같이: Docker Desktop을 켜고 `backend/`에서 `./gradlew mariaDbTest` (실패한 묶음만: `-PmariaDbShard=<묶음>`)
 
 #### 예약 작업을 껐는데 nonce·웹훅 검사가 간헐 실패하는 경우
 

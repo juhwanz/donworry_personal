@@ -5,20 +5,24 @@ on:
     paths: ['backend/**', '.github/workflows/backend.yml']
   pull_request:                # PR은 항상 실행 — 필수 검사가 '대기 중'으로 멈추지 않게
 
+# 같은 PR에 새 커밋이 오면 앞선 실행은 취소한다 (push는 기록을 남기려고 취소하지 않는다)
+concurrency:
+  group: backend-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# 순서: changes → (check ∥ mariaDbTest 묶음 3개 동시) → backend(최종 결과)
+# 예전에는 한 러너에서 check 뒤에 mariaDbTest 전체를 이어 돌려 8~9분 걸렸다
 jobs:
-  backend:
-    name: backend   # 필수 검사 이름 — 세 개가 겹치지 않게
+  changes:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: backend
+    outputs:
+      run: ${{ steps.changes.outputs.run }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      # PR에서 backend/ 가 안 바뀌었으면 이후 단계를 건너뛰고 바로 통과 (push는 경로 필터로 이미 걸러짐)
+      # PR에서 backend/ 가 안 바뀌었으면 이후 검사를 건너뛰고 바로 통과 (push는 경로 필터로 이미 걸러짐)
       - id: changes
-        working-directory: .
         run: |
           if [ "${{ github.event_name }}" != "pull_request" ] || git diff --name-only "origin/${{ github.base_ref }}...HEAD" | grep -qE '^(backend/|\.github/workflows/backend\.yml)'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
@@ -29,7 +33,6 @@ jobs:
       # 병합된 migration을 고치면 다른 PC의 DB와 체크섬이 어긋나 기동이 깨진다 — 추가만 허용
       - if: steps.changes.outputs.run == 'true' && github.event_name == 'pull_request'
         name: migration 불변·이름 규칙 검사
-        working-directory: .
         env:
           # 브랜치 이름은 PR 작성자가 정하는 값이라 ${{ }}로 셸에 직접 넣지 않는다
           HEAD_REF: ${{ github.head_ref }}
@@ -56,26 +59,81 @@ jobs:
             exit 1
           fi
           echo "migration 규칙 통과"
-      - if: steps.changes.outputs.run == 'true'
-        uses: actions/setup-java@v4
+
+  check:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
-      - if: steps.changes.outputs.run == 'true'
-        uses: gradle/actions/setup-gradle@v4
-      - if: steps.changes.outputs.run == 'true'
-        run: chmod +x gradlew      # Windows에서 커밋해도 실행 권한 문제 없게
-      - if: steps.changes.outputs.run == 'true'
-        run: ./gradlew check       # 컴파일 + 코드 모양(spotlessCheck) + ModularityTests + ArchitectureTests
-      # 러너의 Docker로 MariaDB 11.8을 띄워 migration 전체 적용 + JPA validate
-      - if: steps.changes.outputs.run == 'true'
-        run: ./gradlew mariaDbTest
-      - if: failure() && steps.changes.outputs.run == 'true'
+      - uses: gradle/actions/setup-gradle@v4
+      - run: chmod +x gradlew      # Windows에서 커밋해도 실행 권한 문제 없게
+      - run: ./gradlew check       # 컴파일 + 코드 모양(spotlessCheck) + ModularityTests + ArchitectureTests
+      - if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: backend-test-reports
+          name: backend-check-reports
           path: |
             backend/build/reports/tests/
             backend/build/test-results/
           if-no-files-found: ignore
           retention-days: 7
+
+  # 러너의 Docker로 MariaDB 11.8을 띄워 migration 전체 적용 + JPA validate + DB 통합 테스트
+  # 묶음 정의는 backend/build.gradle의 mariaDbShards. rest는 나머지 전부 + 한국 시간 정산 검사
+  mariadb:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false         # 한 묶음이 실패해도 다른 묶음 결과를 끝까지 본다
+      matrix:
+        shard: [identity, payment-fds, rest]
+    name: mariadb (${{ matrix.shard }})
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - run: chmod +x gradlew
+      - run: ./gradlew mariaDbTest -PmariaDbShard=${{ matrix.shard }}
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-mariadb-${{ matrix.shard }}-reports
+          path: |
+            backend/build/reports/tests/
+            backend/build/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # 필수 검사 이름은 backend 하나로 유지한다. 검사를 건너뛴 PR도 여기서 통과로 끝난다
+  backend:
+    name: backend
+    needs: [changes, check, mariadb]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          CHANGES: ${{ needs.changes.result }}
+          RUN: ${{ needs.changes.outputs.run }}
+          CHECK: ${{ needs.check.result }}
+          MARIADB: ${{ needs.mariadb.result }}
+        run: |
+          echo "changes=$CHANGES run=$RUN check=$CHECK mariadb=$MARIADB"
+          [ "$CHANGES" = "success" ] || exit 1
+          if [ "$RUN" = "true" ]; then
+            [ "$CHECK" = "success" ] && [ "$MARIADB" = "success" ] || exit 1
+          fi
