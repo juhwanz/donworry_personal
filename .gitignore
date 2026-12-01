@@ -23,3 +23,6 @@ ai-server/__pycache__/
 ai-server/.pytest_cache/
 ai-server/.ruff_cache/
 *.egg-info/
+
+# 개인 자료 (DB 백업·키·보안 메모). 공개 저장소라 절대 올리지 않는다
+/private/
