@@ -2,9 +2,14 @@ package com.donworry.identity.repository;
 
 import com.donworry.identity.entity.MerchantApplication;
 import jakarta.persistence.LockModeType;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
-import org.springframework.data.jpa.repository.*;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.Repository;
 
 // 신청은 보관 기간이 끝날 때 deleteRetained로만 지운다. 기본 delete 계열은 열지 않는다
@@ -37,12 +42,8 @@ public interface MerchantApplicationRepository
 
     @Query(
             "select a.applicationId from MerchantApplication a where a.applicationId>:cursor and a.applicationId<=:upper and ((a.status=com.donworry.identity.entity.ApplicationStatus.EMAIL_VERIFICATION_PENDING and a.createdAt<=:emailCutoff) or (a.status=com.donworry.identity.entity.ApplicationStatus.REJECTED and a.reviewedAt<=:rejectionCutoff)) order by a.applicationId")
-    java.util.List<Long> retentionCandidates(
-            long cursor,
-            long upper,
-            java.time.LocalDateTime emailCutoff,
-            java.time.LocalDateTime rejectionCutoff,
-            org.springframework.data.domain.Pageable page);
+    List<Long> retentionCandidates(
+            long cursor, long upper, LocalDateTime emailCutoff, LocalDateTime rejectionCutoff, Pageable page);
 
     // 잠그지 않고 id만 찾는다. 잠금은 lockById로 기본키에 먼저 걸어 이메일 확인과 잠금 순서를 맞춘다 (#335)
     @Query(
