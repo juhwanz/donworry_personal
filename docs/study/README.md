@@ -6,3 +6,4 @@
 | 노트 | 한 줄 요약 |
 | --- | --- |
 | [Repository와 JpaRepository](repository-vs-jparepository.md) | 빈 `Repository`를 상속해 기본 `delete`를 컴파일 단계에서 막는다 |
+| [JPA 대신 JdbcTemplate으로 짠 Repository](jdbc-repository.md) | nonce는 로그 노출 방지, rate limit은 동시 요청에도 한 줄만 만들고 잠그려고 SQL을 직접 쓴다 |
