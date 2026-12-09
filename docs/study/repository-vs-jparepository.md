@@ -55,19 +55,26 @@ public interface OperatorAccessDenialRepository extends Repository<OperatorAcces
 
 ([OperatorAccessDenialRepository.java](../../backend/src/main/java/com/donworry/identity/repository/OperatorAccessDenialRepository.java))
 
-## identity에서 쓰는 곳
+## identity에 적용한 결과
 
-| 상속 | Repository |
+처음에는 7개만 `Repository`였고, 6개는 `JpaRepository`였다. 그 6개는 모두 정책상 지우는 경우가 있다. 예를 들어 로그인 기록은 1년 보관 뒤 삭제한다 ([#147 설계](../identity/147-login-history-design.md)). 그래서 "삭제 금지 기록인데 잘못 열려 있다"는 아니었다.
+
+다만 실제로 쓰는 삭제는 `deleteExpiredBatch`처럼 정해진 대상만 지우는 쿼리뿐인데, `delete()` · `deleteAll()`까지 함께 열려 있었다. 그래서 5개를 `Repository`로 좁혀 "정해진 방법으로만 지운다"까지 타입으로 막았다.
+
+| Repository | 열어 둔 삭제 |
 | --- | --- |
-| `Repository` | `StaffAccessEvent` · `AdminChangeHistory` · `MerchantKeyHistory` · `OperatorAccessDenial` · `StaffAccountLock` · `MerchantIntegration` · `Merchant` |
-| `JpaRepository` | `PlatformUser` · `UserPermission` · `LoginHistory` · `ApplicationToken` · `ApplicationMailDelivery` · `MerchantApplication` |
+| `LoginHistory` | `deleteExpiredBatch` — 보관 기간 지난 행 |
+| `ApplicationToken` · `ApplicationMailDelivery` | `deleteForApplication` — 보관 기간 끝난 신청의 행 |
+| `MerchantApplication` | `deleteRetained` — 보관 기간 끝난 신청 |
+| `UserPermission` | `deleteByUserId` — 계정 권한을 통째로 바꿀 때 |
 
-## 남은 점
+`PlatformUser`는 계정 테이블이고 조회 메서드를 여러 곳에서 써서 이번에는 그대로 두었다.
 
-- 정해진 규칙은 아니다. [Modulith 03](../modulith/03-module-structure.md)의 `repository/` 설명은 `JpaRepository`라고만 적혀 있고, "기록 테이블은 `Repository`로 좁힌다"는 합의 문서는 없다. 파일을 만든 사람이 그때그때 판단했다
-- `JpaRepository` 쪽 6개는 모두 정책상 지우는 경우가 있다. 예를 들어 로그인 기록은 1년 보관 뒤 삭제한다 ([#147 설계](../identity/147-login-history-design.md)). 그래서 "삭제 금지 기록인데 잘못 열려 있다"는 아니다
-- 다만 실제로 쓰는 삭제는 `deleteExpiredBatch`처럼 직접 만든 쿼리 하나뿐인데, `delete()` · `deleteAll()`까지 함께 열려 있다. `Repository`로 좁히면 "정해진 방법으로만 지운다"까지 타입으로 막을 수 있다
-- 규칙으로 정할지, 기존 Repository를 맞출지는 아직 정하지 않았다
+좁히다가 컴파일 에러가 한 번 났다. `ApplicationMailQueryService`가 `tokens.findAllById(...)`를 여러 줄에 걸쳐 부르고 있어서 검색으로는 못 찾았고, 컴파일러가 찾아 줬다. 쓰는 메서드를 빠뜨리면 실행 전에 바로 드러난다는 것도 이 방식의 장점이다.
+
+## 규칙
+
+이 작업 뒤 [AGENTS.md 4절](../../AGENTS.md#4-backend-규칙)에 규칙으로 넣었다. 적용 범위는 `identity` 모듈만이다 (`PlatformUserRepository` 제외). 다른 모듈의 `JpaRepository`는 아직 바꾸지 않았다.
 
 ## 헷갈리기 쉬운 점
 

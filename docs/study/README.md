@@ -5,4 +5,4 @@
 
 | 노트 | 한 줄 요약 |
 | --- | --- |
-| [Repository와 JpaRepository](repository-vs-jparepository.md) | 기록 테이블은 빈 `Repository`를 상속해 `delete`를 컴파일 단계에서 막는다 |
+| [Repository와 JpaRepository](repository-vs-jparepository.md) | 빈 `Repository`를 상속해 기본 `delete`를 컴파일 단계에서 막는다 |
