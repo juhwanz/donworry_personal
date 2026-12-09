@@ -56,7 +56,10 @@ JPA에서도 `@Query(nativeQuery = true)`로 같은 SQL을 쓸 수는 있다. �
 | 트랜잭션을 없앰 (`NOT_SUPPORTED`) | 10 | 1 | 실패 |
 
 - 트랜잭션을 없애면 10개가 다 통과한다. 이 테스트가 동시성 문제를 실제로 잡아낸다는 뜻이다
-- `FOR UPDATE`를 빼도 통과했다. `INSERT ... ON DUPLICATE KEY UPDATE`가 이미 그 행에 배타 잠금을 걸고 트랜잭션 끝까지 들고 있어서, 다음 요청이 거기서 기다리는 것으로 보인다. 그렇다면 지금의 `FOR UPDATE`는 "이 행을 잠그고 읽는다"는 의도를 드러내는 이중 안전장치에 가깝다 (InnoDB 잠금 동작에 대한 추정, 문서로 확인하지 않음)
+- `FOR UPDATE`를 빼도 통과했다. `INSERT ... ON DUPLICATE KEY UPDATE`가 이미 그 행에 배타 잠금을 걸고 트랜잭션 끝까지 들고 있어서, 다음 요청이 그 줄에서 기다리기 때문이다. 그래서 지금의 `FOR UPDATE`는 "이 행을 잠그고 읽는다"는 의도를 드러내는 이중 안전장치다
+  - [MySQL 8.4 문서 17.7.3](https://dev.mysql.com/doc/refman/8.4/en/innodb-locks-set.html): "INSERT ... ON DUPLICATE KEY UPDATE differs from a simple INSERT in that an exclusive lock rather than a shared lock is placed on the row to be updated when a duplicate-key error occurs." "All InnoDB locks held by a transaction are released when the transaction is committed or aborted."
+  - 첫 요청이 행을 새로 만드는 경우도 같다. 같은 문서: "INSERT sets an exclusive lock on the inserted row."
+  - [MariaDB InnoDB Lock Modes](https://mariadb.com/kb/en/innodb-lock-modes/)는 이 문장을 직접 다루지 않는다. "Duplicate-key checking on a unique index is the exception, taking a next-key lock at every isolation level."만 있다. 그래서 근거는 MySQL 문서(같은 InnoDB 엔진)와 위 실험 결과다
 - 실험용 변경은 모두 되돌렸고, 테스트만 남겼다
 
 ## 헷갈리기 쉬운 점
