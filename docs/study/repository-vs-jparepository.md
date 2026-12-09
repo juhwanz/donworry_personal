@@ -81,3 +81,7 @@ public interface OperatorAccessDenialRepository extends Repository<OperatorAcces
 - "구현이 없다"가 아니다. 구현은 그대로 있고 **선언이 없을 뿐**이다
 - 전부 막는 것이 아니라 **필요한 것만 골라 연다.** `save`가 필요하면 직접 선언한다
 - 컴파일 단계에서 막는 것이다. 네이티브 쿼리나 DB 권한까지 막지는 않는다
+- `extends Repository<T, ID>`(인터페이스, `org.springframework.data.repository`)와 `@Repository`(어노테이션, `org.springframework.stereotype`)는 이름만 같고 다른 것이다
+  - 인터페이스: Spring Data가 구현체를 만들어 준다. Entity가 필요하다
+  - 어노테이션: "DB 접근 계층" 표시. Bean으로 등록하고 DB 예외를 Spring 예외로 바꿔 준다
+  - 예: [ApplicationRateLimitRepository](../../backend/src/main/java/com/donworry/identity/repository/ApplicationRateLimitRepository.java)는 Entity 없이 `JdbcTemplate`으로 SQL을 직접 쓰는 `@Repository` 클래스다. `INSERT ... ON DUPLICATE KEY UPDATE`로 행을 만들고 `SELECT ... FOR UPDATE`로 잠가서, 동시에 온 요청도 한 줄을 잠근 뒤 횟수를 센다. 직접 만든 메서드만 있어 이 규칙의 대상이 아니다

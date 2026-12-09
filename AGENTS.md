@@ -91,6 +91,7 @@ Notion 자동 동기화는 개인 저장소에서 꺼 두었다 (레포 변수 `
 - 참조되는 금융 · 조사 기록(결제 · 평가 · Case · 판정 · 인계 · 보고서)은 물리 삭제하지 않는다
 - Repository는 `JpaRepository` 대신 `Repository`를 상속하고 쓰는 메서드만 선언한다. 삭제는 정책이 정한 대상만 지우는 메서드(예: 보관 기간이 지난 행)로만 열고, `delete` · `deleteAll` 같은 기본 삭제는 열지 않는다 ([공부 노트](docs/study/repository-vs-jparepository.md))
   - 현재 적용 범위는 `identity` 모듈이다 (계정 테이블 `PlatformUserRepository`는 제외). 다른 모듈의 `JpaRepository`는 아직 바꾸지 않는다
+  - Spring Data 인터페이스에 대한 규칙이다. `JdbcTemplate`으로 SQL을 직접 쓰는 `@Repository` 클래스(예: `ApplicationRateLimitRepository`)는 직접 만든 메서드만 있으므로 대상이 아니다
 - 테이블은 Flyway로만 바꾼다 (`ddl-auto: validate`). 이미 `dev`에 병합된 마이그레이션 파일은 고치지 않고 새 파일을 추가한다 (CI가 검사)
 - 마이그레이션 파일은 직접 이름 짓지 않고 `./gradlew newMigration -Pdesc=<snake_case>`로 만든다. 버전은 생성 시각(한국 시간, `Asia/Seoul` 고정) `V<yyyyMMdd_HHmmss>__<설명>.sql` ([ADR-0011](docs/decisions/0011-flyway-migration-versioning.md))
 - 한 마이그레이션은 하나의 배포 가능한 스키마 전환만 담는다. 서로 의존하는 마이그레이션은 같은 PR에 넣는다 (`out-of-order`는 순서를 보장하지 않는다)
