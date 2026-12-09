@@ -13,6 +13,9 @@ public class ApplicationRateLimitRepository {
 
     private final JdbcTemplate jdbc;
 
+    // INSERT ... ON DUPLICATE KEY UPDATE가 이미 행에 배타 잠금을 걸고 트랜잭션 끝까지 유지한다.
+    // FOR UPDATE는 "잠그고 읽는다"는 의도를 드러내고, 위 문장이 바뀌어도 잠금이 남게 하는 이중 장치다.
+    // 동시 요청 검사: ApplicationRateLimitMariaDbTests
     public String lock(String scope, String hash, LocalDateTime expiry) {
         jdbc.update(
                 "INSERT INTO application_rate_limits (scope, subject_hash, attempt_times, expires_at) VALUES (?, ?, '', ?) ON DUPLICATE KEY UPDATE rate_limit_id = rate_limit_id",

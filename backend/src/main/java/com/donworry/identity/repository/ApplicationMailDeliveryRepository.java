@@ -1,13 +1,28 @@
 package com.donworry.identity.repository;
 
-import com.donworry.identity.entity.*;
 import com.donworry.identity.entity.ApplicationMailDelivery;
+import com.donworry.identity.entity.ApplicationMailKind;
+import com.donworry.identity.entity.ApplicationMailStatus;
 import java.time.LocalDateTime;
-import java.util.*;
-import org.springframework.data.domain.*;
-import org.springframework.data.jpa.repository.*;
+import java.util.Collection;
+import java.util.List;
+import java.util.Optional;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.Repository;
 
-public interface ApplicationMailDeliveryRepository extends JpaRepository<ApplicationMailDelivery, Long> {
+// 발송 기록은 신청 보관 기간이 끝날 때 deleteForApplication으로만 지운다. 기본 delete 계열은 열지 않는다
+public interface ApplicationMailDeliveryRepository extends Repository<ApplicationMailDelivery, Long> {
+    ApplicationMailDelivery saveAndFlush(ApplicationMailDelivery delivery);
+
+    Optional<ApplicationMailDelivery> findById(Long id);
+
+    List<ApplicationMailDelivery> findAll();
+
+    long count();
+
     Optional<ApplicationMailDelivery> findFirstByApplicationIdAndKindOrderByDeliveryIdDesc(
             Long id, ApplicationMailKind kind);
 

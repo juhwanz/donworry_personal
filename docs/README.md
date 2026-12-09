@@ -37,6 +37,7 @@ Notion 자료는 과거 원문 참고용이다. 합의는 저장소 문서에 �
 | [`payment/`](payment/README.md) | P5 결제 · 매입 · 취소 · 환불 · 주문자 연락처 |
 | [`settlement/`](settlement/README.md) | P6 정산 · 지출 · 현금 흐름 · 화면 연결 |
 | [`demo/`](demo/local-demo.md) | 로컬 시연 가이드 |
+| [`study/`](study/README.md) | 코드를 다시 읽으며 "왜 이렇게 짰는지" 정리한 공부 노트 |
 
 ## 3. 과거 대조 기록 — #62 Notion 대조 (2026-10-22, `ba9427f`)
 
