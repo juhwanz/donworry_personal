@@ -2,11 +2,24 @@ package com.donworry.identity.repository;
 
 import com.donworry.identity.entity.MerchantApplication;
 import jakarta.persistence.LockModeType;
+import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.*;
+import org.springframework.data.repository.Repository;
 
+// 신청은 보관 기간이 끝날 때 deleteRetained로만 지운다. 기본 delete 계열은 열지 않는다
 public interface MerchantApplicationRepository
-        extends JpaRepository<MerchantApplication, Long>, JpaSpecificationExecutor<MerchantApplication> {
+        extends Repository<MerchantApplication, Long>, JpaSpecificationExecutor<MerchantApplication> {
+    MerchantApplication saveAndFlush(MerchantApplication application);
+
+    Optional<MerchantApplication> findById(Long id);
+
+    boolean existsById(Long id);
+
+    List<MerchantApplication> findAll();
+
+    long count();
+
     @Query(
             "select a from MerchantApplication a where a.requestedLoginId = :loginId and a.status in (com.donworry.identity.entity.ApplicationStatus.EMAIL_VERIFICATION_PENDING, com.donworry.identity.entity.ApplicationStatus.REVIEW_PENDING)")
     Optional<MerchantApplication> findReservedLoginId(String loginId);

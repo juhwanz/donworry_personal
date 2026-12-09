@@ -9,12 +9,15 @@ import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
-import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.Repository;
 import org.springframework.data.repository.query.Param;
 
-public interface LoginHistoryRepository extends JpaRepository<LoginHistory, Long> {
+public interface LoginHistoryRepository extends Repository<LoginHistory, Long> {
+
+    LoginHistory saveAndFlush(LoginHistory history);
+
     Page<LoginHistory> findByUserIdAndOccurredAtGreaterThanAndOccurredAtLessThanEqual(
             Long userId, LocalDateTime cutoff, LocalDateTime now, Pageable pageable);
 

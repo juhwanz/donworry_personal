@@ -2,9 +2,18 @@ package com.donworry.identity.repository;
 
 import com.donworry.identity.entity.*;
 import java.util.*;
-import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.repository.Repository;
 
-public interface ApplicationTokenRepository extends JpaRepository<ApplicationToken, Long> {
+// 토큰은 신청 보관 기간이 끝날 때 deleteForApplication으로만 지운다. 기본 delete 계열은 열지 않는다
+public interface ApplicationTokenRepository extends Repository<ApplicationToken, Long> {
+    ApplicationToken saveAndFlush(ApplicationToken token);
+
+    Optional<ApplicationToken> findById(Long id);
+
+    List<ApplicationToken> findAll();
+
+    List<ApplicationToken> findAllById(Iterable<Long> ids);
+
     List<ApplicationToken> findByUserIdAndPurpose(Long userId, ApplicationTokenPurpose purpose);
 
     @org.springframework.data.jpa.repository.Modifying
