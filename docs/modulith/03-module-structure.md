@@ -44,7 +44,7 @@ com.donworry.payment
 | `service/` | ❌ | `api/` 인터페이스의 구현체도 여기 |
 | `dto/` | ❌ | 화면 · 외부 HTTP용 DTO |
 | `entity/` | ❌ | `@Entity` |
-| `repository/` | ❌ | `JpaRepository` |
+| `repository/` | ❌ | `JpaRepository`. `identity`는 `Repository`를 상속하고 쓰는 메서드만 선언 ([AGENTS.md 4절](../../AGENTS.md#4-backend-규칙)) |
 
 - 다른 모듈에 기능을 열어 주려면 `api/`에 **인터페이스**를 두고, 구현은 `service/`에 둡니다. 쓰는 쪽은 인터페이스만 주입받습니다
 - 모듈 최상위 패키지(`com.donworry.payment` 바로 아래)에도 Modulith는 공개로 취급하므로, 여기에는 `package-info.java` 외의 클래스를 두지 않습니다

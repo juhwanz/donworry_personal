@@ -89,6 +89,8 @@ Notion 자동 동기화는 개인 저장소에서 꺼 두었다 (레포 변수 `
 - 같은 소유 담당의 테이블끼리만 물리 FK를 건다. 소유 담당이 다르면 FK를 걸지 않는다 (ID 값만 저장하는 논리 참조, 존재 확인은 소유 담당의 공개 경계로)
   - 예외: `investigation` 모듈 안이라도 P4의 `ai_reports`와 P3 테이블(`security_cases` · `payment_decisions`) 사이는 논리 참조다
 - 참조되는 금융 · 조사 기록(결제 · 평가 · Case · 판정 · 인계 · 보고서)은 물리 삭제하지 않는다
+- Repository는 `JpaRepository` 대신 `Repository`를 상속하고 쓰는 메서드만 선언한다. 삭제는 정책이 정한 대상만 지우는 메서드(예: 보관 기간이 지난 행)로만 열고, `delete` · `deleteAll` 같은 기본 삭제는 열지 않는다 ([공부 노트](docs/study/repository-vs-jparepository.md))
+  - 현재 적용 범위는 `identity` 모듈이다 (계정 테이블 `PlatformUserRepository`는 제외). 다른 모듈의 `JpaRepository`는 아직 바꾸지 않는다
 - 테이블은 Flyway로만 바꾼다 (`ddl-auto: validate`). 이미 `dev`에 병합된 마이그레이션 파일은 고치지 않고 새 파일을 추가한다 (CI가 검사)
 - 마이그레이션 파일은 직접 이름 짓지 않고 `./gradlew newMigration -Pdesc=<snake_case>`로 만든다. 버전은 생성 시각(한국 시간, `Asia/Seoul` 고정) `V<yyyyMMdd_HHmmss>__<설명>.sql` ([ADR-0011](docs/decisions/0011-flyway-migration-versioning.md))
 - 한 마이그레이션은 하나의 배포 가능한 스키마 전환만 담는다. 서로 의존하는 마이그레이션은 같은 PR에 넣는다 (`out-of-order`는 순서를 보장하지 않는다)
