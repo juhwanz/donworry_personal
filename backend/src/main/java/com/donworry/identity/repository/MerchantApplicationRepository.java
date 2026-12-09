@@ -5,16 +5,19 @@ import jakarta.persistence.LockModeType;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
-import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.Repository;
 
 // 신청은 보관 기간이 끝날 때 deleteRetained로만 지운다. 기본 delete 계열은 열지 않는다
-public interface MerchantApplicationRepository
-        extends Repository<MerchantApplication, Long>, JpaSpecificationExecutor<MerchantApplication> {
+// 조건 검색은 JpaSpecificationExecutor를 상속하지 않고 findAll(Specification, Pageable)만 선언한다. 상속하면 delete(Specification)도 열린다.
+public interface MerchantApplicationRepository extends Repository<MerchantApplication, Long> {
+    Page<MerchantApplication> findAll(Specification<MerchantApplication> spec, Pageable pageable);
+
     MerchantApplication saveAndFlush(MerchantApplication application);
 
     Optional<MerchantApplication> findById(Long id);

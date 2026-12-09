@@ -72,6 +72,17 @@ public interface OperatorAccessDenialRepository extends Repository<OperatorAcces
 
 좁히다가 컴파일 에러가 한 번 났다. `ApplicationMailQueryService`가 `tokens.findAllById(...)`를 여러 줄에 걸쳐 부르고 있어서 검색으로는 못 찾았고, 컴파일러가 찾아 줬다. 쓰는 메서드를 빠뜨리면 실행 전에 바로 드러난다는 것도 이 방식의 장점이다.
 
+### 옆문: JpaSpecificationExecutor
+
+`MerchantRepository` · `MerchantApplicationRepository`는 관리자 목록 검색 때문에 `JpaSpecificationExecutor`도 상속하고 있었다. 그런데 이 인터페이스 안에 조건으로 지우는 `delete(...)`가 들어 있다 (spring-data-jpa 4.2.0 jar에서 확인). `Repository`로 좁혀도 이쪽으로 삭제가 열려 있었다.
+
+실제로 쓰는 것은 `findAll(Specification, Pageable)` 하나뿐이라, 상속을 빼고 그 메서드만 선언했다. `save`를 선언하면 Spring이 기본 구현에 연결해 주듯 이것도 연결된다. 관리자 가맹점 검색(`AdminMerchantHttpTests`)과 신청 목록 검색(`ApplicationApprovalHttpTests`)을 실제 DB로 돌려 확인했다.
+
+```java
+public interface MerchantRepository extends Repository<Merchant, Long> {
+    Page<Merchant> findAll(Specification<Merchant> spec, Pageable pageable);  // 검색만 연다
+```
+
 ## 규칙
 
 이 작업 뒤 [AGENTS.md 4절](../../AGENTS.md#4-backend-규칙)에 규칙으로 넣었다. 적용 범위는 `identity` 모듈만이다 (`PlatformUserRepository` 제외). 다른 모듈의 `JpaRepository`는 아직 바꾸지 않았다.
