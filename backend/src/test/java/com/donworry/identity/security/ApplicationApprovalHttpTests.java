@@ -293,6 +293,8 @@ class ApplicationApprovalHttpTests {
     void approve_whenMerchantCodeConflicts_keepsApplicationPending() throws Exception {
         assertThat(approve(application(true)).statusCode()).isEqualTo(200);
         Long id = application(true, "approval_owner2");
+        int merchantsBefore = count("merchants");
+        int tokensBefore = count("application_tokens");
 
         var result = admin.send("POST", BASE + "/" + id + "/approve", approval("APPR001", "approval_owner2"), true);
 
@@ -301,6 +303,11 @@ class ApplicationApprovalHttpTests {
         assertThat(saved(id).getStatus()).isEqualTo(ApplicationStatus.REVIEW_PENDING);
         assertThat(saved(id).getMerchantId()).isNull();
         assertThat(saved(id).getUserId()).isNull();
+        assertThat(jdbc.queryForObject(
+                        "SELECT COUNT(*) FROM platform_users WHERE login_id='approval_owner2'", Integer.class))
+                .isZero();
+        assertThat(count("merchants")).isEqualTo(merchantsBefore);
+        assertThat(count("application_tokens")).isEqualTo(tokensBefore);
     }
     // 이력 저장 실패는 가맹점·계정·권한·토큰·승인을 전부 롤백한다.
     @Test
