@@ -27,6 +27,7 @@ public class PasswordChangeService {
     private final UserSessionService sessions;
     private final PlatformTransactionManager transactionManager;
 
+    // 현 비밀번호 확인 -> 새 비밀번호 저장 -> 현재 세션만 남김.
     public void change(
             SessionUser current,
             ChangePasswordRequest input,
