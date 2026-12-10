@@ -25,9 +25,9 @@ class OperatorSecurityContractTests {
                 .should()
                 .dependOnClassesThat()
                 .resideInAnyPackage(
-                        "com.donworry.identity.entity..",
-                        "com.donworry.identity.repository..",
-                        "com.donworry.identity.service..")
+                        "com.donworry.identity..entity..",
+                        "com.donworry.identity..repository..",
+                        "com.donworry.identity..service..")
                 .check(classes);
     }
 

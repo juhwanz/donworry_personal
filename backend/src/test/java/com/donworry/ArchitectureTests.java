@@ -56,4 +56,17 @@ class ArchitectureTests {
                 .allowEmptyShould(true)
                 .check(classes);
     }
+
+    // 이용 신청 외부에서는 신청 엔티티와 리포지토리를 직접 참조하지 않는다
+    @Test
+    void onboardingInternals_areOnlyUsedWithinOnboarding() {
+        noClasses()
+                .that()
+                .resideOutsideOfPackage("com.donworry.identity.onboarding..")
+                .should()
+                .dependOnClassesThat()
+                .resideInAnyPackage(
+                        "com.donworry.identity.onboarding..repository..", "com.donworry.identity.onboarding..entity..")
+                .check(classes);
+    }
 }

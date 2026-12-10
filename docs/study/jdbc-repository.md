@@ -11,7 +11,7 @@ identity에는 Entity 없이 `JdbcTemplate`으로 SQL을 직접 쓰는 `@Reposit
 | 클래스 | 하는 일 | JPA를 안 쓴 이유 | 근거 |
 | --- | --- | --- | --- |
 | [MerchantRequestNonceRepository](../../backend/src/main/java/com/donworry/identity/repository/MerchantRequestNonceRepository.java) | CakeShop 요청의 nonce를 한 번만 쓰게 기록 (재전송 공격 방지) | 중복 INSERT를 오류로 거절하면 MariaDB 드라이버가 **nonce 값을 로그에 남긴다** | [#219 설계](../identity/219-merchant-hmac.md)에 재현 기록 |
-| [ApplicationRateLimitRepository](../../backend/src/main/java/com/donworry/identity/repository/ApplicationRateLimitRepository.java) | 이용 신청 · 메일 재발송 횟수 제한 | 같은 대상의 첫 요청이 동시에 와도 **한 줄만 만들고 잠근 뒤 센다** | 문서에는 없음. 아래 실험으로 동작만 확인 |
+| [ApplicationRateLimitRepository](../../backend/src/main/java/com/donworry/identity/onboarding/repository/ApplicationRateLimitRepository.java) | 이용 신청 · 메일 재발송 횟수 제한 | 같은 대상의 첫 요청이 동시에 와도 **한 줄만 만들고 잠근 뒤 센다** | 문서에는 없음. 아래 실험으로 동작만 확인 |
 
 ## nonce: 오류 없이 거절하기
 

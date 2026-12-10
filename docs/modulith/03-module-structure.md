@@ -24,7 +24,7 @@
 
 ## 2. 모듈 안 패키지 규칙
 
-모든 모듈이 같은 모양입니다.
+모듈은 아래 계층을 기본으로 사용합니다. 규모가 큰 모듈은 함께 바뀌는 코드를 기능 패키지에 모으고, 그 안에 같은 계층을 둘 수 있습니다.
 
 ```text
 com.donworry.payment
@@ -52,7 +52,7 @@ com.donworry.payment
 
 ### 예: identity 모듈의 실제 모양
 
-클래스 이름은 들어갈 내용을 보여주는 예시입니다. `security/`는 identity에만 있는 패키지입니다.
+클래스 이름은 들어갈 내용을 보여주는 예시입니다. `security/`는 identity에만 있는 패키지입니다. 가맹점 이용 신청은 `onboarding/` 아래에 모여 있습니다.
 
 ```
 identity/
@@ -74,7 +74,14 @@ identity/
 ├── dto/                  # 🔒 요청·응답 모양
 │   ├── LoginRequest.java
 │   └── MeResponse.java
-└── security/             # 🔒 identity 전용 — SecurityConfig
+├── security/             # 🔒 identity 전용 — SecurityConfig
+└── onboarding/           # 🔒 가맹점 이용 신청·승인·초기 비밀번호 설정
+    ├── controller/
+    ├── service/
+    ├── repository/
+    ├── entity/
+    ├── dto/
+    └── exception/
 ```
 
 🔓 = 다른 모듈이 import 가능 · 🔒 = 이 모듈 안에서만 사용 (어기면 `./gradlew check` 실패)
@@ -92,6 +99,7 @@ flowchart LR
 - 화면·외부 요청은 `controller → service → repository` 순서로 흐릅니다. Controller는 Repository·Entity를 직접 쓰지 않습니다.
 - 다른 모듈은 `api/`의 인터페이스만 주입받아 호출합니다. 실제로 실행되는 것은 `service/`의 구현체이고, Spring이 연결해 줍니다.
 - 엔티티는 `api/` 밖으로 내보내지 않습니다. 다른 모듈에 줄 데이터는 `api/`의 record로 만듭니다.
+- 기능 패키지는 같은 모듈 안의 내부 패키지입니다. `identity`의 `api/`가 모듈 간 공개 창구이며, `onboarding/` 밖의 코드는 신청 Entity와 Repository에 직접 의존할 수 없습니다. 공통 계정 서비스는 `ApplicationAccountService`에 예약 아이디 확인과 초기 비밀번호 토큰 폐기를 요청합니다. [패키지 구조 공부 노트](../study/identity-onboarding-packages.md)
 
 ### 예: payment가 fds에 평가를 요청
 

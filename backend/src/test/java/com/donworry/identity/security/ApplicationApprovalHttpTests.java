@@ -5,6 +5,23 @@ import static org.mockito.Mockito.*;
 
 import com.donworry.MariaDbTestContainerConfig;
 import com.donworry.identity.entity.*;
+import com.donworry.identity.onboarding.entity.ApplicationMailDelivery;
+import com.donworry.identity.onboarding.entity.ApplicationMailStatus;
+import com.donworry.identity.onboarding.entity.ApplicationStatus;
+import com.donworry.identity.onboarding.entity.ApplicationToken;
+import com.donworry.identity.onboarding.entity.ApplicationTokenPurpose;
+import com.donworry.identity.onboarding.entity.MerchantApplication;
+import com.donworry.identity.onboarding.exception.ApplicationErrorCode;
+import com.donworry.identity.onboarding.exception.ApplicationException;
+import com.donworry.identity.onboarding.repository.ApplicationMailDeliveryRepository;
+import com.donworry.identity.onboarding.repository.ApplicationTokenRepository;
+import com.donworry.identity.onboarding.repository.MerchantApplicationRepository;
+import com.donworry.identity.onboarding.service.ApplicationMailQueryService;
+import com.donworry.identity.onboarding.service.ApplicationMailSender;
+import com.donworry.identity.onboarding.service.ApplicationPersistenceService;
+import com.donworry.identity.onboarding.service.ApplicationRetentionService;
+import com.donworry.identity.onboarding.service.ApplicationTokenCodec;
+import com.donworry.identity.onboarding.service.MerchantApplicationService;
 import com.donworry.identity.repository.*;
 import com.donworry.identity.service.*;
 import java.net.*;
@@ -262,12 +279,28 @@ class ApplicationApprovalHttpTests {
     void approve_whenLoginConflicts_rollsBackMerchantAndApplication() throws Exception {
         Long id = application(true);
         createUser("approval_owner", "SECURITY_STAFF", false);
-        assertThat(approve(id).statusCode()).isEqualTo(409);
+        var result = approve(id);
+        assertThat(result.statusCode()).isEqualTo(409);
+        assertThat(json.readTree(result.body()).path("code").asString()).isEqualTo("ADMIN_003");
         assertThat(saved(id).getStatus()).isEqualTo(ApplicationStatus.REVIEW_PENDING);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM merchants WHERE merchant_code='APPR001'", Integer.class))
                 .isZero();
         assertThat(count("application_tokens")).isZero();
         verifyNoInteractions(mail);
+    }
+    // 이미 발급된 가맹점 코드를 쓰면 두 번째 신청은 검토 대기로 남는다.
+    @Test
+    void approve_whenMerchantCodeConflicts_keepsApplicationPending() throws Exception {
+        assertThat(approve(application(true)).statusCode()).isEqualTo(200);
+        Long id = application(true, "approval_owner2");
+
+        var result = admin.send("POST", BASE + "/" + id + "/approve", approval("APPR001", "approval_owner2"), true);
+
+        assertThat(result.statusCode()).isEqualTo(409);
+        assertThat(json.readTree(result.body()).path("code").asString()).isEqualTo("ADMIN_009");
+        assertThat(saved(id).getStatus()).isEqualTo(ApplicationStatus.REVIEW_PENDING);
+        assertThat(saved(id).getMerchantId()).isNull();
+        assertThat(saved(id).getUserId()).isNull();
     }
     // 이력 저장 실패는 가맹점·계정·권한·토큰·승인을 전부 롤백한다.
     @Test
@@ -277,7 +310,9 @@ class ApplicationApprovalHttpTests {
                 .when(org.springframework.test.util.AopTestUtils.<AdminChangeHistoryService>getUltimateTargetObject(
                         histories))
                 .recordUser(anyLong(), anyLong(), eq("PERMISSIONS_CHANGED"), any(), any());
-        assertThat(approve(id).statusCode()).isEqualTo(503);
+        var result = approve(id);
+        assertThat(result.statusCode()).isEqualTo(503);
+        assertThat(json.readTree(result.body()).path("code").asString()).isEqualTo("APPLICATION_008");
         assertThat(saved(id).getStatus()).isEqualTo(ApplicationStatus.REVIEW_PENDING);
         assertThat(jdbc.queryForObject(
                         "SELECT COUNT(*) FROM platform_users WHERE login_id='approval_owner'", Integer.class))
@@ -366,7 +401,7 @@ class ApplicationApprovalHttpTests {
         for (String password : List.of("short", "approval_owner", "가".repeat(25) + "A1")) {
             var r = visitor.send("POST", SETUP, setupBody(raw(), password), true);
             assertThat(r.statusCode()).isEqualTo(400);
-            assertThat(r.body()).contains("AUTH_006");
+            assertThat(json.readTree(r.body()).path("code").asString()).isEqualTo("AUTH_006");
             assertThat(tokens.findAll().getFirst().getUsedAt()).isNull();
         }
         assertThat(visitor.send("POST", SETUP, setupBody(raw(), "OwnerPass123!"), true)
@@ -601,7 +636,7 @@ class ApplicationApprovalHttpTests {
     // 공개 신청과 관리자 수동 생성이 겹쳐도 같은 아이디를 계정·신청에 동시에 부여하지 않는다.
     @Test
     void submit_whenRacingManualAccountCreation_assignsLoginToOneOwner() throws Exception {
-        var input = com.donworry.identity.dto.MerchantApplicationRequests.SubmitRequest.builder()
+        var input = com.donworry.identity.onboarding.dto.MerchantApplicationRequests.SubmitRequest.builder()
                 .shopUrl("https://shop.example.com/Products?item=ABC")
                 .merchantName("가맹점")
                 .businessRegistrationNumber("3456789012")
@@ -1017,7 +1052,7 @@ class ApplicationApprovalHttpTests {
         var request = mock(jakarta.servlet.http.HttpServletRequest.class);
         when(request.getRemoteAddr()).thenReturn("192.0.2.200");
         applicationService.submit(
-                com.donworry.identity.dto.MerchantApplicationRequests.SubmitRequest.builder()
+                com.donworry.identity.onboarding.dto.MerchantApplicationRequests.SubmitRequest.builder()
                         .shopUrl("https://shop.example.com/Products?item=ABC")
                         .merchantName("신청")
                         .businessRegistrationNumber("5555555555")
@@ -1039,7 +1074,8 @@ class ApplicationApprovalHttpTests {
                 assertThat(resend(admin, id, latestDelivery(id)).statusCode()).isEqualTo(200);
             else
                 applicationService.resend(
-                        new com.donworry.identity.dto.MerchantApplicationRequests.ResendRequest("shared@example.com"),
+                        new com.donworry.identity.onboarding.dto.MerchantApplicationRequests.ResendRequest(
+                                "shared@example.com"),
                         request);
         }
         var time = start.plusSeconds(61 * 6);

@@ -95,4 +95,4 @@ public interface MerchantRepository extends Repository<Merchant, Long> {
 - `extends Repository<T, ID>`(인터페이스, `org.springframework.data.repository`)와 `@Repository`(어노테이션, `org.springframework.stereotype`)는 이름만 같고 다른 것이다
   - 인터페이스: Spring Data가 구현체를 만들어 준다. Entity가 필요하다
   - 어노테이션: "DB 접근 계층" 표시. Bean으로 등록하고 DB 예외를 Spring 예외로 바꿔 준다
-  - 예: [ApplicationRateLimitRepository](../../backend/src/main/java/com/donworry/identity/repository/ApplicationRateLimitRepository.java)는 Entity 없이 `JdbcTemplate`으로 SQL을 직접 쓰는 `@Repository` 클래스다. `INSERT ... ON DUPLICATE KEY UPDATE`로 행을 만들고 `SELECT ... FOR UPDATE`로 잠가서, 동시에 온 요청도 한 줄을 잠근 뒤 횟수를 센다. 직접 만든 메서드만 있어 이 규칙의 대상이 아니다
+  - 예: [ApplicationRateLimitRepository](../../backend/src/main/java/com/donworry/identity/onboarding/repository/ApplicationRateLimitRepository.java)는 Entity 없이 `JdbcTemplate`으로 SQL을 직접 쓰는 `@Repository` 클래스다. `INSERT ... ON DUPLICATE KEY UPDATE`로 행을 만들고 `SELECT ... FOR UPDATE`로 잠가서, 동시에 온 요청도 한 줄을 잠근 뒤 횟수를 센다. 직접 만든 메서드만 있어 이 규칙의 대상이 아니다

@@ -10,6 +10,7 @@ import com.donworry.identity.controller.AdminAccountController;
 import com.donworry.identity.controller.AdminMerchantController;
 import com.donworry.identity.controller.AuthController;
 import com.donworry.identity.controller.AuthExceptionHandler;
+import com.donworry.identity.onboarding.service.ApplicationAccountService;
 import com.donworry.identity.repository.MerchantRepository;
 import com.donworry.identity.repository.PlatformUserRepository;
 import com.donworry.identity.repository.StaffAccountLockRepository;
