@@ -5,6 +5,7 @@ import static org.mockito.Mockito.*;
 
 import com.donworry.MariaDbTestContainerConfig;
 import com.donworry.identity.dto.*;
+import com.donworry.identity.onboarding.service.ApplicationMailSender;
 import com.donworry.identity.repository.*;
 import com.donworry.identity.security.*;
 import java.net.*;
@@ -691,7 +692,7 @@ class MerchantIntegrationHttpMariaDbTests {
         var applicant = new Visitor();
         String login = prefix + "new";
         String newCode = code + "NEW";
-        var input = com.donworry.identity.dto.MerchantApplicationRequests.SubmitRequest.builder()
+        var input = com.donworry.identity.onboarding.dto.MerchantApplicationRequests.SubmitRequest.builder()
                 .merchantName("새 쇼핑몰")
                 .shopUrl("https://shop.example.com")
                 .businessRegistrationNumber("9123456780")

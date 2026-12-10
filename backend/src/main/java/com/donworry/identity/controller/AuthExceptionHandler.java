@@ -1,5 +1,7 @@
 package com.donworry.identity.controller;
 
+import com.donworry.identity.onboarding.controller.ApplicationReviewController;
+import com.donworry.identity.onboarding.controller.MerchantApplicationController;
 import com.donworry.identity.security.AccountManagementException;
 import com.donworry.identity.security.AuthErrorCode;
 import com.donworry.identity.security.PasswordChangeException;
@@ -19,7 +21,9 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 @Slf4j
-@RestControllerAdvice(basePackages = "com.donworry.identity.controller")
+@RestControllerAdvice(
+        basePackages = "com.donworry.identity.controller",
+        assignableTypes = {MerchantApplicationController.class, ApplicationReviewController.class})
 public class AuthExceptionHandler {
     @ExceptionHandler(com.donworry.identity.security.MerchantAuthenticationException.class)
     public ProblemDetail integrationUnavailable(

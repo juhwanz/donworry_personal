@@ -3,9 +3,9 @@ package com.donworry.identity.security;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.donworry.MariaDbTestContainerConfig;
-import com.donworry.identity.entity.MerchantApplication;
-import com.donworry.identity.repository.MerchantApplicationRepository;
-import com.donworry.identity.service.ApplicationRetentionService;
+import com.donworry.identity.onboarding.entity.MerchantApplication;
+import com.donworry.identity.onboarding.repository.MerchantApplicationRepository;
+import com.donworry.identity.onboarding.service.ApplicationRetentionService;
 import java.net.URI;
 import java.net.http.*;
 import java.time.*;
