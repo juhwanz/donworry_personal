@@ -26,7 +26,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class AdminAccountService {
     private final PlatformUserRepository users;
     private final AccountProvisioningService provisioning;
-    private final ApplicationTokenRepository applicationTokens;
+    private final ApplicationAccountService applicationAccounts;
     private final UserPermissionRepository permissions;
     private final MerchantRepository merchants;
     private final AdminChangeHistoryService histories;
@@ -163,9 +163,7 @@ public class AdminAccountService {
                 boolean previous = user.isPasswordChangeRequired();
                 String password = temporaryPasswords.generate(user.getLoginId());
                 user.resetPasswordHash(encoder.encode(password));
-                applicationTokens
-                        .findByUserIdAndPurpose(id, ApplicationTokenPurpose.INITIAL_PASSWORD_SETUP)
-                        .forEach(t -> t.revoke(java.time.LocalDateTime.now(java.time.ZoneOffset.UTC)));
+                applicationAccounts.revokeInitialPasswordTokens(id);
                 record(
                         actor,
                         user,

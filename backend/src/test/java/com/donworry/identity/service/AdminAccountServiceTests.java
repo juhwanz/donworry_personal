@@ -33,7 +33,7 @@ class AdminAccountServiceTests {
     private final AdminAccountService service = new AdminAccountService(
             users,
             mock(AccountProvisioningService.class),
-            mock(ApplicationTokenRepository.class),
+            mock(ApplicationAccountService.class),
             mock(UserPermissionRepository.class),
             mock(MerchantRepository.class),
             histories,

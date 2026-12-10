@@ -15,7 +15,7 @@ public class AccountProvisioningService {
     private final PlatformUserRepository users;
     private final MerchantRepository merchants;
     private final AdminChangeHistoryService histories;
-    private final MerchantApplicationRepository applications;
+    private final ApplicationAccountService applicationAccounts;
 
     @Transactional(propagation = Propagation.MANDATORY)
     public PlatformUser create(SessionUser actor, CreateUserRequest input, String passwordHash) {
@@ -37,10 +37,8 @@ public class AccountProvisioningService {
         if (role == UserRole.ADMIN) invalid();
         if (users.findByLoginId(input.loginId()).isPresent())
             throw new AccountManagementException(AuthErrorCode.ADMIN_LOGIN_ID_CONFLICT);
-        if (applications
-                .findReservedLoginId(input.loginId())
-                .filter(a -> !a.getApplicationId().equals(applicationId))
-                .isPresent()) throw new AccountManagementException(AuthErrorCode.ADMIN_LOGIN_ID_CONFLICT);
+        if (applicationAccounts.isLoginIdReservedByAnotherApplication(input.loginId(), applicationId))
+            throw new AccountManagementException(AuthErrorCode.ADMIN_LOGIN_ID_CONFLICT);
         if (role == UserRole.OPERATOR) {
             if (input.merchantId() == null
                     || merchants
