@@ -7,6 +7,7 @@ import com.donworry.payment.entity.Payment;
 import com.donworry.payment.entity.PaymentStatus;
 import com.donworry.payment.repository.PaymentRepository;
 import com.donworry.settlement.api.CaptureCompleted;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.stream.Stream;
@@ -16,16 +17,21 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 class PaymentCaptureServiceTests {
     private final PaymentRepository payments = mock(PaymentRepository.class);
+    private final CaptureCompleted event = new CaptureCompleted(10L, 20L, Instant.now());
+    private final Payment payment = Payment.pending(1L, "customer", "order", 1000L, Instant.now());
+    private final StaticListableBeanFactory beans = new StaticListableBeanFactory();
     private final PaymentCaptureService service = new PaymentCaptureService(
             payments,
             mock(com.donworry.payment.repository.PaymentActionRepository.class),
-            mock(org.springframework.context.ApplicationEventPublisher.class));
-    private final CaptureCompleted event = new CaptureCompleted(10L, 20L, Instant.now());
-    private final Payment payment = Payment.pending(1L, "customer", "order", 1000L, Instant.now());
+            mock(org.springframework.context.ApplicationEventPublisher.class),
+            beans.getBeanProvider(PaymentCaptureMetrics.class));
 
     private void stored() {
         when(payments.findByIdForUpdate(10L)).thenReturn(Optional.of(payment));
@@ -43,6 +49,47 @@ class PaymentCaptureServiceTests {
         assertThat(payment.getAmount()).isEqualTo(1000L);
         verify(payments, times(2)).findByIdForUpdate(10L);
         verifyNoMoreInteractions(payments);
+    }
+
+    // 자동 매입의 첫 상태 전이만 커밋 성공 후 한 번 기록한다.
+    @Test
+    void complete_whenCommittedAndRedelivered_recordsOneTiming() {
+        var registry = new SimpleMeterRegistry();
+        beans.addBean("captureMetrics", new PaymentCaptureMetrics(registry));
+        var timer = registry.get(PaymentCaptureMetrics.METRIC_NAME).timer();
+        stored();
+        payment.recordAuthorizationSuccess("auth", false);
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            service.complete(event);
+            service.complete(event);
+            assertThat(timer.count()).isZero();
+            assertThat(TransactionSynchronizationManager.getSynchronizations()).hasSize(1);
+            TransactionSynchronizationManager.getSynchronizations().forEach(TransactionSynchronization::afterCommit);
+            assertThat(timer.count()).isEqualTo(1);
+            assertThat(timer.getId().getTags()).isEmpty();
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+    }
+
+    // 롤백된 자동 매입은 타이머를 증가시키지 않는다.
+    @Test
+    void complete_whenRolledBack_recordsNoTiming() {
+        var registry = new SimpleMeterRegistry();
+        beans.addBean("captureMetrics", new PaymentCaptureMetrics(registry));
+        stored();
+        payment.recordAuthorizationSuccess("auth", false);
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            service.complete(event);
+            TransactionSynchronizationManager.getSynchronizations()
+                    .forEach(callback -> callback.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK));
+            assertThat(registry.get(PaymentCaptureMetrics.METRIC_NAME).timer().count())
+                    .isZero();
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
     }
 
     // 허용되지 않은 상태는 승인 참조가 있어도 매입 완료로 바꾸지 않는다.

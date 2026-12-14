@@ -1,0 +1,53 @@
+name: donworry-load-monitoring
+
+services:
+  mariadb:
+    ports: !reset []
+
+  backend:
+    build:
+      context: ../../backend
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:18082:8081"
+    environment:
+      SPRING_PROFILES_ACTIVE: load-test-monitoring
+      DONWORRY_DB_HOST: mariadb
+      DONWORRY_DB_PORT: "3306"
+      DONWORRY_DB_NAME: donworry_load_test
+      DONWORRY_DB_USER: donworry_load_test
+      DONWORRY_DB_PASSWORD: ${DONWORRY_LOAD_TEST_DB_PASSWORD:?Set DONWORRY_LOAD_TEST_DB_PASSWORD}
+      DONWORRY_HMAC_MASTER_KEY_V1: ${DONWORRY_HMAC_MASTER_KEY_V1:?Set DONWORRY_HMAC_MASTER_KEY_V1}
+      DONWORRY_MERCHANT_HMAC_CAKESHOP: ${DONWORRY_MERCHANT_HMAC_CAKESHOP:?Set DONWORRY_MERCHANT_HMAC_CAKESHOP}
+      DONWORRY_MONITORING_SCRAPE_PASSWORD: ${DONWORRY_MONITORING_SCRAPE_PASSWORD:?Set DONWORRY_MONITORING_SCRAPE_PASSWORD}
+      PAYMENT_HTTP_ENABLED: "true"
+      DONWORRY_INTEGRATION_LEGACY_IMPORT_ENABLED: "true"
+      DONWORRY_SCHEDULING_ENABLED: "false"
+      SETTLEMENT_COMPLETION_ENABLED: "false"
+
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    ports:
+      - "127.0.0.1:19090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    secrets:
+      - prometheus_password
+
+  grafana:
+    image: grafana/grafana:13.3.0
+    ports:
+      - "127.0.0.1:13000:3000"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${DONWORRY_GRAFANA_ADMIN_PASSWORD:?Set DONWORRY_GRAFANA_ADMIN_PASSWORD}
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+
+secrets:
+  prometheus_password:
+    environment: DONWORRY_MONITORING_SCRAPE_PASSWORD
