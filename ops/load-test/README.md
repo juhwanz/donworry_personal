@@ -30,7 +30,21 @@ docker compose -f ops/load-test/compose.yml up -d --wait
 
 Flyway가 전용 DB에 마이그레이션을 적용하면 시드 가맹점 `CAKESHOP`이 생성된다. 첫 기동에서 [기존 키 이전 절차](../../docs/decisions/0052-merchant-key-management.md)에 따라 이 시험용 키를 해당 가맹점에 암호화해 저장한다.
 
-첫 결제는 새 볼륨의 기본 FDS 규칙과 고객 이력으로 실행한다. 가맹점 연동 도구는 고객 참조 `354001`로 1,000원 결제를 보낸다. 같은 조건의 검증을 다시 하려면 백엔드를 끈 뒤 전용 볼륨을 초기화한다.
+## 정상 결제 한 건 실행
+
+백엔드 기동이 끝나면 저장소 루트에서 실행한다. 첫 결제는 새 볼륨의 기본 FDS 규칙과 고객 이력으로 실행한다. 가맹점 연동 도구는 고객 참조 `354001`로 1,000원 결제를 보낸다.
+
+```bash
+printf '%s\n' "$DONWORRY_MERCHANT_HMAC_CAKESHOP" |
+  python3 scripts/demo/merchant/merchant_connect.py \
+    --base-url http://127.0.0.1:18081 --merchant-code CAKESHOP --payment --wait-captured
+```
+
+연결 확인은 HTTP `204`를 반환한다. 결제 접수 응답에서 HTTP 코드와 `paymentId`를 기록한다. 도구는 같은 ID의 가맹점 서명 조회로 최종 `CAPTURED`를 확인한다. 조회 응답의 본문이 `PENDING`이면 최대 30초 동안 재조회하고, 다른 결과나 시간이 초과되면 실패로 종료한다.
+
+## 초기 상태로 다시 실행
+
+같은 조건의 검증을 다시 하려면 백엔드를 끈 뒤 전용 볼륨을 초기화한다.
 
 ```bash
 docker compose -f ops/load-test/compose.yml down --volumes
