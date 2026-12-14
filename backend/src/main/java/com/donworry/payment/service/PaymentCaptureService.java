@@ -7,6 +7,7 @@ import com.donworry.payment.repository.PaymentActionRepository;
 import com.donworry.payment.repository.PaymentRepository;
 import com.donworry.settlement.api.CaptureCompleted;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -18,6 +19,7 @@ public class PaymentCaptureService {
     private final PaymentRepository payments;
     private final PaymentActionRepository actions;
     private final ApplicationEventPublisher events;
+    private final ObjectProvider<PaymentCaptureMetrics> metrics;
 
     // 리스너의 트랜잭션에 참여하여 상태 반영 실패가 수신 실패로 전달되게 한다.
     @Transactional(propagation = Propagation.MANDATORY)
@@ -35,7 +37,11 @@ public class PaymentCaptureService {
         var stored = actions.findByPaymentId(event.paymentId());
         if (stored.isEmpty()) {
             // 기존 ALLOW 경로에는 직원 판정이 없으므로 P3 결과를 발행하지 않는다.
+            boolean alreadyCaptured = payment.getStatus() == PaymentStatus.CAPTURED;
             payment.completeCapture();
+            if (!alreadyCaptured) {
+                metrics.ifAvailable(timer -> timer.recordAfterCommit(payment.getCreatedAt()));
+            }
             return;
         }
         var action = stored.get();
