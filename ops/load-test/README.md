@@ -144,7 +144,7 @@ DB 상태와 정산 예정금을 대조할 때는 위 SQL과 함께 `monitoring 
 
 ### 실행과 결과 파일
 
-호스트에 Python 3.10 이상과 k6를 설치한다. 위 [로컬 결제 모니터링](#로컬-결제-모니터링)의 환경변수를 설정하고, 새 시험 DB로 올린 다음 Prometheus의 `donworry` 타깃이 `UP`인지 확인한다. 기준선을 잴 때는 실행기 외의 결제 요청을 멈춘다. 실행기는 시작 전 DB의 결제 건수와 15초 유휴 구간의 DB 풀 획득 건수를 기록한다. 현재 Compose 기본값은 `DONWORRY_SCHEDULING_ENABLED=false`여서 5초 주기의 웹훅 작업을 포함한 Spring 예약 작업이 꺼져 있다.
+호스트에 Python 3.11 이상과 k6를 설치한다. 위 [로컬 결제 모니터링](#로컬-결제-모니터링)의 환경변수를 설정하고, 새 시험 DB로 올린 다음 Prometheus의 `donworry` 타깃이 `UP`인지 확인한다. 기준선을 잴 때는 실행기 외의 결제 요청을 멈춘다. 실행기는 시작 전 DB의 결제 건수와 15초 유휴 구간의 DB 풀 획득 건수를 기록한다. 현재 Compose 기본값은 `DONWORRY_SCHEDULING_ENABLED=false`여서 5초 주기의 웹훅 작업을 포함한 Spring 예약 작업이 꺼져 있다.
 
 ```bash
 mkdir -p /tmp/donworry-k6
@@ -160,3 +160,5 @@ python3 ops/load-test/run-payment-baseline.py /tmp/donworry-k6/run-1
 | `report.json`의 `recovery`, `capture_commit_timer` | 마지막 POST 응답부터 첫 대조에서 미처리 건이 0건으로 확인되기까지의 관찰 시간과 잔여 건수, 그리고 실행 전후 Prometheus 매입 커밋 타이머의 건수 차이와 평균이다. |
 
 정상 결제 시나리오의 검증에서는 요청마다 `ALLOW`, `CAPTURED`, 완료된 매입과 정산 예정금 한 건씩을 기대한다. HTTP 오류나 정상 경로에서 벗어난 주문이 있으면 결과를 저장하고 종료 상태로 알려준다. p95·p99는 실행별 수치와 표본 수를 함께 비교한다.
+
+[2026-12-14 첫 측정 결과](baseline-2026-12-14.md)에서 세 회차의 지연과 거래 대조 결과를 확인할 수 있다.
