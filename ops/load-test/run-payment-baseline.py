@@ -177,7 +177,10 @@ FROM merchants m
 JOIN payments p ON p.merchant_id = m.merchant_id
 LEFT JOIN fds_evaluations f ON f.evaluation_id = (
     SELECT first_eval.evaluation_id FROM fds_evaluations first_eval
-    WHERE first_eval.payment_id = p.payment_id ORDER BY first_eval.evaluation_id LIMIT 1
+    WHERE first_eval.merchant_id = p.merchant_id
+      AND first_eval.customer_ref = p.customer_ref
+      AND first_eval.payment_id = p.payment_id
+    ORDER BY first_eval.evaluation_id LIMIT 1
 )
 LEFT JOIN captures c ON c.payment_id = p.payment_id
 LEFT JOIN settlements s ON s.payment_id = p.payment_id AND s.capture_id = c.capture_id
