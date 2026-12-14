@@ -1,0 +1,24 @@
+name: donworry-load-test
+
+services:
+  mariadb:
+    image: mariadb:11.8
+    ports:
+      - "127.0.0.1:13307:3306"
+    environment:
+      MARIADB_RANDOM_ROOT_PASSWORD: "1"
+      MARIADB_DATABASE: donworry_load_test
+      MARIADB_USER: donworry_load_test
+      MARIADB_PASSWORD: ${DONWORRY_LOAD_TEST_DB_PASSWORD:?Set DONWORRY_LOAD_TEST_DB_PASSWORD}
+      TZ: UTC
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    volumes:
+      - mariadb-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  mariadb-data:

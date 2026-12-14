@@ -1,0 +1,39 @@
+# 로컬 정상 서명 결제 재현
+
+Docker Compose와 Java 21을 준비한다. 저장소 루트에서 아래 명령을 실행한다. DB는 루프백의 `13307`, 백엔드는 루프백의 `18081`을 사용한다. Compose 프로젝트와 볼륨은 `donworry-load-test`에 속한다.
+
+## 전용 DB와 테스트 키 준비
+
+```bash
+export DONWORRY_LOAD_TEST_DB_PASSWORD="$(openssl rand -hex 24)"
+export DONWORRY_HMAC_MASTER_KEY_V1="$(openssl rand -base64 32)"
+export DONWORRY_MERCHANT_HMAC_CAKESHOP="$(openssl rand -base64 32)"
+
+docker compose -f ops/load-test/compose.yml up -d --wait
+```
+
+새 볼륨을 만들 때마다 테스트 키와 DB 비밀번호를 생성한다. 동일 볼륨으로 재기동할 때는 처음 준비한 값을 사용한다. 결제를 재현할 셸에서도 같은 테스트 가맹점 키를 사용한다.
+
+## 백엔드 기동
+
+```bash
+(
+  cd backend
+  DONWORRY_DB_HOST=127.0.0.1 \
+  DONWORRY_DB_PORT=13307 \
+  DONWORRY_DB_NAME=donworry_load_test \
+  DONWORRY_DB_USER=donworry_load_test \
+  DONWORRY_DB_PASSWORD="$DONWORRY_LOAD_TEST_DB_PASSWORD" \
+  ./gradlew --no-daemon bootRun --args='--server.address=127.0.0.1 --server.port=18081 --payment.http.enabled=true --donworry.integration.legacy-import-enabled=true --donworry.scheduling.enabled=false --settlement.completion.enabled=false'
+)
+```
+
+Flyway가 전용 DB에 마이그레이션을 적용하면 시드 가맹점 `CAKESHOP`이 생성된다. 첫 기동에서 [기존 키 이전 절차](../../docs/decisions/0052-merchant-key-management.md)에 따라 이 시험용 키를 해당 가맹점에 암호화해 저장한다.
+
+첫 결제는 새 볼륨의 기본 FDS 규칙과 고객 이력으로 실행한다. 가맹점 연동 도구는 고객 참조 `354001`로 1,000원 결제를 보낸다. 같은 조건의 검증을 다시 하려면 백엔드를 끈 뒤 전용 볼륨을 초기화한다.
+
+```bash
+docker compose -f ops/load-test/compose.yml down --volumes
+```
+
+이 명령은 해당 Compose 프로젝트의 시험 DB 볼륨을 삭제한다. 다시 검증할 때는 전용 DB와 테스트 키 준비부터 실행한다.
