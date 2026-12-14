@@ -69,6 +69,8 @@ class PaymentHeldListenerTests {
         PaymentHeld event = held(newPaymentId(), customer());
 
         publishAndCommit(event);
+        // 연결 커밋 후에도 발행 완료 표시는 별도 트랜잭션에서 처리된다.
+        awaitCompletedPublications(event.paymentId(), 1);
         Long caseId = awaitLink(event.paymentId()).getSecurityCase().getId();
         publishAndCommit(event);
         // 리스너는 별도 스레드에서 돈다 — 두 번째 전달까지 처리가 끝난 뒤에 확인한다
