@@ -42,6 +42,27 @@ printf '%s\n' "$DONWORRY_MERCHANT_HMAC_CAKESHOP" |
 
 연결 확인은 HTTP `204`를 반환한다. 결제 접수 응답에서 HTTP 코드와 `paymentId`를 기록한다. 도구는 같은 ID의 가맹점 서명 조회로 최종 `CAPTURED`를 확인한다. 조회 응답의 본문이 `PENDING`이면 최대 30초 동안 재조회하고, 다른 결과나 시간이 초과되면 실패로 종료한다.
 
+## 같은 결제의 매입과 정산 예정금 대조
+
+`SET`의 숫자를 위에서 기록한 `paymentId`로 바꾸고 저장소 루트에서 실행한다.
+
+```bash
+docker compose -f ops/load-test/compose.yml exec -T mariadb sh -c \
+  'MYSQL_PWD="$MARIADB_PASSWORD" exec mariadb -u "$MARIADB_USER" "$MARIADB_DATABASE"' <<'SQL'
+SET @payment_id = 1;
+SELECT p.payment_id, p.status AS payment_status, f.result AS fds_result,
+       p.amount AS payment_amount, c.status AS capture_status, c.capture_amount,
+       s.status AS settlement_status, s.card_fee_amount, s.pg_fee_amount, s.settlement_amount
+FROM payments p
+LEFT JOIN fds_evaluations f ON f.payment_id = p.payment_id
+LEFT JOIN captures c ON c.payment_id = p.payment_id
+LEFT JOIN settlements s ON s.payment_id = p.payment_id AND s.capture_id = c.capture_id
+WHERE p.payment_id = @payment_id;
+SQL
+```
+
+결과 한 행에서 `CAPTURED`, `ALLOW`, `COMPLETED`, `SCHEDULED`를 확인한다. 기본 시드의 카드 수수료율과 `CAKESHOP` PG 수수료율은 각각 2%다. 결제액과 매입액은 각각 1,000원, 카드·PG 수수료는 각각 20원, 정산 예정금은 960원이어야 한다. 결과가 비어 있거나 상태·금액이 다르면 검증에 실패한 것이다.
+
 ## 초기 상태로 다시 실행
 
 같은 조건의 검증을 다시 하려면 백엔드를 끈 뒤 전용 볼륨을 초기화한다.
