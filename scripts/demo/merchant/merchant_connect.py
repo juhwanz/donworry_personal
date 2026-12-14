@@ -21,7 +21,7 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def send(base_url, merchant_code, secret, method, target, body=b"", attempt=""):
+def send(base_url, merchant_code, secret, method, target, body=b"", attempt="", timeout=30):
     content_type = "application/json" if body else ""
     timestamp, nonce = str(int(time.time())), str(uuid.uuid4())
     canonical = "\n".join([
@@ -41,7 +41,7 @@ def send(base_url, merchant_code, secret, method, target, body=b"", attempt=""):
         headers["Idempotency-Key"] = attempt
     request = Request(base_url + target, data=body or None, method=method, headers=headers)
     try:
-        response = build_opener(NoRedirect()).open(request, timeout=30)
+        response = build_opener(NoRedirect()).open(request, timeout=timeout)
     except HTTPError as error:
         response = error
     with response:
@@ -60,11 +60,36 @@ def send(base_url, merchant_code, secret, method, target, body=b"", attempt=""):
         return response.status, data
 
 
+def confirm_capture(base_url, merchant_code, secret, payment_id, response_status, payment_status):
+    if type(payment_id) is not int or payment_id <= 0:
+        print("접수 응답에 유효한 paymentId가 없습니다.", file=sys.stderr)
+        return False
+
+    deadline = time.monotonic() + 30
+    while response_status in (200, 202) and payment_status in ("PENDING", "CAPTURED"):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        response_status, data = send(
+            base_url, merchant_code, secret, "GET", f"/api/payments/{payment_id}", timeout=remaining
+        )
+        payment_status = data.get("paymentStatus")
+        if response_status == 200 and payment_status == "CAPTURED":
+            return True
+        if response_status != 200 or payment_status != "PENDING":
+            break
+        time.sleep(min(1, max(0, deadline - time.monotonic())))
+
+    print("제한 시간 안에 정상 매입을 확인하지 못했습니다.", file=sys.stderr)
+    return False
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-url", default="http://localhost:8081")
     parser.add_argument("--merchant-code", required=True)
     parser.add_argument("--payment", action="store_true", help="연결 확인 후 1,000원 테스트 결제 생성")
+    parser.add_argument("--wait-captured", action="store_true", help="로컬 테스트 결제가 CAPTURED가 될 때까지 조회")
     parser.add_argument("--payment-only", action="store_true", help="연결 확인 없이 결제 차단 검증")
     args = parser.parse_args()
     origin = urlsplit(args.base_url)
@@ -78,6 +103,8 @@ def main():
         parser.error("가맹점 코드는 화면에 표시된 대문자·숫자 3~40자여야 합니다.")
     if args.payment and args.payment_only:
         parser.error("--payment와 --payment-only 중 하나만 선택해 주세요.")
+    if args.wait_captured and (not args.payment or origin.hostname not in ("localhost", "127.0.0.1", "::1")):
+        parser.error("--wait-captured는 로컬 서버에서 --payment와 함께 사용해 주세요.")
     raw = getpass.getpass("시크릿 키 (Base64, 입력 숨김): ") if sys.stdin.isatty() else sys.stdin.readline().strip()
     try:
         secret = base64.b64decode(raw, validate=True)
@@ -105,6 +132,10 @@ def main():
             # 202는 접수·보류/처리 중일 수 있어 승인 성공이라고 출력하지 않는다.
             if status == 202:
                 print("결제가 접수되었습니다. 최종 결과는 결제 조회로 확인해 주세요.")
+            if args.wait_captured and not confirm_capture(
+                base_url, args.merchant_code, secret, data.get("paymentId"), status, data.get("paymentStatus")
+            ):
+                return 1
         return 0
     except (URLError, OSError, TimeoutError):
         print("서버 응답을 확인하지 못했습니다. 연결 상태·결제 결과를 조회한 뒤 재실행 여부를 결정해 주세요.", file=sys.stderr)

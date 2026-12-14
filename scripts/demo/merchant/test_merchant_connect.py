@@ -7,6 +7,20 @@ import merchant_connect
 
 
 class MerchantConnectTest(unittest.TestCase):
+    def test_confirm_capture_polls_again_when_http_200_is_pending(self):
+        with patch.object(merchant_connect, "send", side_effect=[
+            (200, {"paymentStatus": "PENDING"}),
+            (200, {"paymentStatus": "CAPTURED"}),
+        ]) as send, patch.object(merchant_connect.time, "sleep"):
+            self.assertTrue(merchant_connect.confirm_capture(
+                "http://localhost", "TESTSHOP", b"test-key", 42, 202, "PENDING"
+            ))
+
+        self.assertEqual([call.args[3:] for call in send.call_args_list], [
+            ("GET", "/api/payments/42"),
+            ("GET", "/api/payments/42"),
+        ])
+
     # 연결 확인과 결제 모두 명시적인 User-Agent를 보내며 기존 서명 계약을 유지한다.
     def test_send_whenConnectingOrPaying_setsUserAgentAndPreservesSignature(self):
         for target, body, attempt in [
