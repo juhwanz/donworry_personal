@@ -7,6 +7,9 @@ import java.util.List;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Profile;
+import org.springframework.core.annotation.Order;
+import org.springframework.core.env.Environment;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.AccountStatusUserDetailsChecker;
@@ -14,13 +17,16 @@ import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.ProviderManager;
 import org.springframework.security.authentication.dao.DaoAuthenticationProvider;
 import org.springframework.security.authorization.AuthorizationDecision;
+import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.session.SessionRegistry;
+import org.springframework.security.core.userdetails.User;
 import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.provisioning.InMemoryUserDetailsManager;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.access.intercept.AuthorizationFilter;
 import org.springframework.security.web.authentication.logout.CompositeLogoutHandler;
@@ -47,6 +53,37 @@ import org.springframework.security.web.util.matcher.OrRequestMatcher;
 public class SecurityConfig {
     // 일반 로그아웃과 전체 로그아웃이 같은 쿠키를 지운다.
     private static final String SESSION_COOKIE = "JSESSIONID";
+
+    @Bean
+    @Profile("load-test-monitoring & !prod")
+    @Order(0)
+    SecurityFilterChain monitoringSecurityFilterChain(
+            HttpSecurity http,
+            Environment environment,
+            PasswordEncoder passwordEncoder,
+            @Value("${donworry.monitoring.scrape-password}") String scrapePassword)
+            throws Exception {
+        if (scrapePassword.isBlank()) {
+            throw new IllegalArgumentException("수집 계정 비밀번호가 필요합니다");
+        }
+        var collector = User.withUsername("prometheus")
+                .password(passwordEncoder.encode(scrapePassword))
+                .roles("METRICS_SCRAPER")
+                .build();
+        var provider = new DaoAuthenticationProvider(new InMemoryUserDetailsManager(collector));
+        provider.setPasswordEncoder(passwordEncoder);
+        var prometheusGet = PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.GET, "/actuator/prometheus");
+        return http.securityMatcher(request ->
+                        request.getLocalPort() == environment.getProperty("local.management.port", Integer.class, -1))
+                .authenticationManager(new ProviderManager(provider))
+                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .httpBasic(Customizer.withDefaults())
+                .authorizeHttpRequests(auth -> auth.requestMatchers(prometheusGet)
+                        .hasRole("METRICS_SCRAPER")
+                        .anyRequest()
+                        .denyAll())
+                .build();
+    }
 
     @Bean
     SecurityContextRepository securityContextRepository() {

@@ -56,6 +56,15 @@ server:
         http-only: true
         same-site: lax
 
+management:
+  endpoints:
+    access:
+      default: none
+  prometheus:
+    metrics:
+      export:
+        enabled: false
+
 donworry:
   applications:
     enabled: ${DONWORRY_APPLICATIONS_ENABLED:true}

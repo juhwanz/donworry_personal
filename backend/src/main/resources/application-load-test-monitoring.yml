@@ -1,0 +1,25 @@
+management:
+  server:
+    port: 19091
+  endpoint:
+    prometheus:
+      access: read-only
+  endpoints:
+    web:
+      discovery:
+        enabled: false
+      exposure:
+        include: prometheus
+  prometheus:
+    metrics:
+      export:
+        enabled: true
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+        hikaricp.connections.acquire: true
+
+donworry:
+  monitoring:
+    scrape-password: ${DONWORRY_MONITORING_SCRAPE_PASSWORD}

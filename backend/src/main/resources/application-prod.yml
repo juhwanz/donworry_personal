@@ -12,6 +12,11 @@ server:
       cookie:
         secure: true
 
+management:
+  endpoints:
+    access:
+      max-permitted: none
+
 security:
   demo-api:
     # 인증 없는 시연용 API를 운영에서 막는다 (#392, 시작 검사도 거절)
