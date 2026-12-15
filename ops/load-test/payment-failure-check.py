@@ -1,0 +1,281 @@
+"""Exercise issue #22 payment paths against the loopback test backend."""
+
+import argparse
+import base64
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import sys
+from threading import Barrier
+import time
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import Request, build_opener
+from uuid import uuid4
+
+DEMO = Path(__file__).resolve().parents[2] / "scripts" / "demo"
+sys.path[:0] = [str(DEMO / "merchant"), str(DEMO / "legacy")]
+from fds_demo_session import staff_session
+from merchant_connect import NoRedirect, send
+
+ORIGIN = "http://127.0.0.1:18082"
+RECEIVER = "http://127.0.0.1:18083"
+PAYMENTS = "/api/payments"
+MERCHANT = "CAKESHOP"
+
+
+def check(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def encode(data):
+    return json.dumps(data, separators=(",", ":")).encode()
+
+
+def signed(method, target, data=b"", attempt=""):
+    key = base64.b64decode(os.environ["DONWORRY_MERCHANT_HMAC_CAKESHOP"], validate=True)
+    check(len(key) >= 32, "시험 가맹점 키가 32바이트 미만입니다.")
+    return send(ORIGIN, MERCHANT, key, method, target, data, attempt)
+
+
+def checkout_request(target, body=None):
+    request = Request(ORIGIN + target, data=encode(body) if body is not None else None)
+    if body is not None:
+        request.add_header("Content-Type", "application/json")
+    try:
+        response = build_opener(NoRedirect()).open(request, timeout=15)
+    except HTTPError as error:
+        response = error
+    with response:
+        return response.status, json.load(response)
+
+
+def customer_ref():
+    return str(10**12 + uuid4().int % 10**12)
+
+
+def payment(order, customer=None, amount=1000, **signals):
+    return {
+        "orderRef": order,
+        "customerRef": customer if customer is not None else customer_ref(),
+        "amount": amount,
+        "orderCreatedAt": (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(timespec="milliseconds"),
+        **signals,
+    }
+
+
+def concurrent(count, call):
+    start = Barrier(count)
+
+    def submit():
+        start.wait(timeout=10)
+        return call()
+
+    with ThreadPoolExecutor(max_workers=count) as pool:
+        futures = [pool.submit(submit) for _ in range(count)]
+        results = [future.result() for future in futures]
+    print("동시 요청 HTTP 분포", dict(sorted(Counter(status for status, _ in results).items())))
+    return results
+
+
+def wait_for_payment(payment_id, expected):
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        status, response = signed("GET", f"{PAYMENTS}/{payment_id}")
+        if status == 200 and response.get("paymentStatus") == expected:
+            return
+        time.sleep(0.25)
+    raise RuntimeError(f"결제 {payment_id}: {expected} 상태 대기 시간 초과")
+
+
+def signed_duplicates(run):
+    order = f"{run}-signed"
+    body = payment(order)
+    raw = encode(body)
+    attempt = str(uuid4())
+    responses = concurrent(12, lambda: signed("POST", PAYMENTS, raw, attempt))
+    accepted_ids = {data["paymentId"] for status, data in responses if status in (200, 202)}
+    check(len(accepted_ids) == 1, f"같은 키로 접수된 결제 ID: {accepted_ids}")
+    payment_id = accepted_ids.pop()
+    wait_for_payment(payment_id, "CAPTURED")
+    status, data = signed("POST", PAYMENTS, raw, attempt)
+    check(status == 200 and data.get("paymentId") == payment_id, "매입 후 재요청이 같은 결제를 반환하지 않았습니다.")
+    status, data = signed("POST", PAYMENTS, encode({**body, "amount": 2000}), attempt)
+    check((status, data.get("code")) == (409, "IDEMPOTENCY_KEY_CONFLICT"), "다른 본문이 충돌로 거절되지 않았습니다.")
+    print(f"동일 키 대조 대상 {order} {payment_id}")
+
+
+def create_session(order, notify, **fields):
+    status, session = signed(
+        "POST", "/api/payment-sessions",
+        encode({
+            **payment(order, **fields), "orderName": "로컬 시험 주문",
+            "successUrl": RECEIVER + "/success", "failUrl": RECEIVER + "/fail",
+            "notifyUrl": RECEIVER + "/" + notify,
+        }),
+        str(uuid4()),
+    )
+    check(status == 200 and "sessionKey" in session, f"결제 세션 생성 실패 HTTP {status}")
+    return "/api/checkout/" + session["sessionKey"]
+
+
+def checkout_duplicates(run):
+    order = f"{run}-checkout"
+    target = create_session(order, "webhook")
+    status, _ = checkout_request(target)
+    check(status == 200, f"결제창 열기 실패 HTTP {status}")
+    body = {"card": "A", "deviceId": str(uuid4())}
+    responses = concurrent(8, lambda: checkout_request(target + "/payments", body))
+    check(any(status == 200 for status, _ in responses), "동시 결제에서 성공 응답이 없습니다.")
+    status, repeated = checkout_request(target + "/payments", body)
+    print("결제창 재제출 결과", status, repeated.get("paymentStatus") or repeated.get("code"))
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        status, result = checkout_request(target + "/result")
+        if status == 200 and result.get("paymentStatus") == "CAPTURED":
+            print(f"결제창 대조 대상 {order}")
+            return
+        time.sleep(0.25)
+    raise RuntimeError("결제창 매입 대기 시간 초과")
+
+
+def staff():
+    return staff_session(ORIGIN, "staff_test", os.environ["DONWORRY_ISSUE22_STAFF_PASSWORD"])
+
+
+def error_route(request, scenario):
+    query = urlencode({"scenario": scenario})
+    return request("POST", "/api/demo/fds-errors/next?" + query, csrf=True)
+
+
+def fds_error(run, default):
+    request = staff()
+    scenario = "TRANSIENT_FDS_RULE_DATA_UNAVAILABLE"
+    status, data = error_route(request, scenario)
+    print("오류 장치 요청", status, data.get("code"))
+    if default:
+        check(status in (403, 404), "기본 설정에서 오류 장치가 열려 있습니다.")
+        return
+    check(status == 204, "시연용 FDS 오류 장치를 켜지 못했습니다.")
+    order = f"{run}-error"
+    status, data = signed("POST", PAYMENTS, encode(payment(order)), str(uuid4()))
+    payment_id = data.get("paymentId")
+    check(status in (200, 202) and payment_id, "FDS 평가 오류 결제 접수 실패")
+    wait_for_payment(payment_id, "PENDING")
+    status, data = error_route(request, scenario)
+    check(status == 204, "재평가 오류 준비 실패")
+    target = f"/api/payment-operations/{payment_id}/fds-reevaluations"
+    status, result = request("POST", target, csrf=True)
+    print("재평가", status, result)
+    check(status == 200 and result.get("status") == "MANUAL_REVIEW"
+          and result.get("evaluationResult") == "ERROR", "재평가 오류가 수동 검토로 남지 않았습니다.")
+    status, repeated = request("POST", target, csrf=True)
+    print("두 번째 재평가 요청", status, repeated)
+    check(status == 200 and result == repeated, "다시 요청했을 때 기존 재평가 결과와 다릅니다.")
+    wait_for_payment(payment_id, "PENDING")
+    print(f"FDS ERROR 대조 대상 {order} {payment_id}")
+
+
+def fds_control(run):
+    for case, expected in (("accept", "HELD"), ("void", "HELD"), ("deny", "DENIED")):
+        customer = customer_ref()
+        for step in range(1, 4 if expected == "HELD" else 3):
+            order = f"{run}-{case}-{step}"
+            changed = case == "deny" and step == 2
+            body = payment(
+                order, customer, 600_000,
+                cardToken="tok_fixture_new" if changed else "tok_fixture_original",
+                deviceId="device-fixture-new" if changed else "device-fixture-original",
+            )
+            start = time.monotonic()
+            status, result = signed("POST", PAYMENTS, encode(body), str(uuid4()))
+            payment_id = result.get("paymentId")
+            check(status in (200, 202) and payment_id, f"결제 접수 실패: {order}")
+            target = expected if step == (3 if expected == "HELD" else 2) else "CAPTURED"
+            wait_for_payment(payment_id, target)
+            if target == "HELD":
+                request = staff()
+                deadline = time.monotonic() + 20
+                while time.monotonic() < deadline:
+                    status, links = request("GET", f"/api/security-cases/payment-links?paymentIds={payment_id}")
+                    check(status == 200, "결제 연결 사건 조회 실패")
+                    if links:
+                        print(f"사건 연결 대조 대상 {order} {payment_id} {links} {time.monotonic() - start:.3f}s")
+                        break
+                    time.sleep(0.1)
+                else:
+                    raise RuntimeError(f"{order}: 사건 연결 대기 시간 초과")
+            else:
+                print(f"FDS 대조 대상 {order} {payment_id} {target}")
+        if case == "deny":
+            order = f"{run}-deny-checkout"
+            url = create_session(order, "webhook", customer=customer, amount=600_000)
+            status, result = checkout_request(url + "/payments", {"card": "A", "deviceId": str(uuid4())})
+            check(status == 200 and result.get("paymentStatus") == "DENIED", f"결제창 FDS 차단 실패: {status}")
+            print(f"결제창 FDS 차단 대조 대상 {order}")
+
+
+def decide(case_id, decision):
+    request = staff()
+    url = f"/api/security-cases/{case_id}"
+    status, detail = request("GET", url)
+    check(status == 200, f"사건 상세 조회 실패 HTTP {status}")
+    case = detail["securityCase"]
+    payments = detail["payments"]
+    check(len(payments) == 1 and payments[0]["paymentStatus"] == "HELD", "보류 결제 한 건인 사건만 판정합니다.")
+    report = next(
+        (report for report in detail["reports"]
+         if report["evidenceVersion"] == case["evidenceVersion"] and report["status"] == "SUCCEEDED"),
+        None,
+    )
+    check(report is not None, "현재 증거 버전의 고정 보고서가 완료되지 않았습니다.")
+    status, result = request("POST", url + "/decisions", {
+        "evidenceVersion": case["evidenceVersion"],
+        "reportId": report["reportId"],
+        "decisions": [{"casePaymentId": payments[0]["casePaymentId"], "decision": decision,
+                       "reason": "격리된 합성 결제의 재시작 전 기준선 검증"}],
+    }, csrf=True)
+    check(status == 200, f"직원 판정 실패 HTTP {status} {result.get('code')}")
+    print("직원 판정", case_id, decision)
+
+
+def webhook_retry(run):
+    order = f"{run}-retry"
+    target = create_session(order, "retry-once")
+    status, _ = checkout_request(target + "/payments", {"card": "A", "deviceId": str(uuid4())})
+    check(status == 200, f"웹훅 시나리오 결제 제출 실패 HTTP {status}")
+    print(f"웹훅 재전송 대조 대상 {order}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("scenario", choices=["duplicates", "fds", "default-error-route", "error", "decision", "webhook"])
+    parser.add_argument("--run", default="i22-" + uuid4().hex[:12])
+    parser.add_argument("--case-id", type=int)
+    parser.add_argument("--decision", choices=["ACCEPT", "REJECT"])
+    args = parser.parse_args()
+    check(args.run.isascii() and args.run.replace("-", "").isalnum(), "실행 ID에는 영문·숫자·하이픈만 쓸 수 있습니다.")
+    print("실행 ID", args.run)
+    if args.scenario == "duplicates":
+        status, _ = signed("POST", "/api/merchant-connections/check")
+        check(status == 204, f"가맹점 연동 확인 실패 HTTP {status}")
+        signed_duplicates(args.run)
+        checkout_duplicates(args.run)
+    elif args.scenario == "fds":
+        fds_control(args.run)
+    elif args.scenario == "decision":
+        if args.case_id is None or args.decision is None:
+            parser.error("decision에는 --case-id와 --decision이 필요합니다.")
+        decide(args.case_id, args.decision)
+    elif args.scenario == "webhook":
+        webhook_retry(args.run)
+    else:
+        fds_error(args.run, default=args.scenario == "default-error-route")
+
+
+if __name__ == "__main__":
+    main()

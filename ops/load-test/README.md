@@ -277,3 +277,116 @@ npm run dev -- --config /tmp/donworry-checkout/vite.config.mjs
 CakeShop의 상품 → 주문서 → 돈워리 안전결제 → 모의 카드 제출 → 주문 상세로 이동한다. 브라우저에서 표시된 상태와 금액, 돈워리 최종 상태, CakeShop의 `donworry webhook` 수신 결과를 함께 확인한다. 서명 재조회 뒤 `UNCHANGED`이면 해당 시점의 주문 상태가 조회 결과와 이미 일치했다는 뜻이다.
 
 [2026-12-15 결제창·웹훅 측정 결과](checkout-2026-12-15.md)에서 단계별 요청과 거래 대조를 확인할 수 있다.
+
+## 결제 중복·FDS·서버 재시작
+
+[#22 1차 검증](https://github.com/juhwanz/donworry_personal/issues/22)의 [측정 결과](payment-failure-2026-12-15.md)에 대응하는 절차다. [결제창 전용 환경](#전용-환경-기동)처럼 새 MariaDB 볼륨과 시험 가맹점 키를 준비하고, 백엔드는 `127.0.0.1:18082`, 웹훅 수신기는 `127.0.0.1:18083`에 띄운다. 합성 계정과 시험 키를 사용한다.
+
+### 중복·FDS·직원 판정
+
+재시작할 때 백엔드 프로세스만 정확히 고를 수 있도록 `bootRun` 대신 `cd backend && ./gradlew bootJar`로 패키징한 뒤 별도 터미널에서 다음처럼 실행한다. DB 접속값과 시험 가맹점 키는 앞 절과 동일한 환경변수로 주입한다. DB 호스트와 포트가 시험용인지 먼저 확인한다.
+
+```bash
+export DONWORRY_SCHEDULING_ENABLED=true AI_SERVER_ENABLED=false
+java -jar "$DONWORRY_TEST_JAR" \
+  --server.address=127.0.0.1 --server.port=18082 \
+  --payment.http.enabled=true --donworry.integration.legacy-import-enabled=true \
+  --settlement.completion.enabled=false --donworry.payment.webhook.allow-local-targets=true
+```
+
+별도 터미널에서 수신기를 먼저 켜고, Flyway가 만든 합성 계정 `staff_test`의 비밀번호를 `DONWORRY_ISSUE22_STAFF_PASSWORD`에 넣는다. 실행마다 새 `--run`을 지정하고 출력의 주문 참조를 DB 조회에 사용한다.
+
+```bash
+python3 ops/load-test/payment-failure-check.py default-error-route
+run_id="i22-$(openssl rand -hex 6)"
+python3 ops/load-test/payment-failure-check.py duplicates --run "$run_id"
+python3 ops/load-test/payment-failure-check.py fds --run "$run_id"
+```
+
+보류는 같은 합성 고객·카드·기기로 60만 원 결제를 세 번 보내 만든다. 세 번째에 고액 30점과 단시간 반복 30점이 합산된다. 거절 고객은 첫 결제 후 카드와 기기를 모두 바꿔 고액 30점과 신규 카드·기기 각 25점을 합산한다. 결제창으로도 거절을 확인한다.
+
+보고서가 완성되면 `fds` 실행이 출력한 `accept-3`과 `void-3`의 사건 ID로 각각 판정한다. 정상일 때 해당 사건은 각각 `CAPTURED`, `VOIDED`로 끝나고 인계는 한 행씩 남는다.
+
+```bash
+python3 ops/load-test/payment-failure-check.py decision --case-id "$accept_case" --decision ACCEPT
+python3 ops/load-test/payment-failure-check.py decision --case-id "$void_case" --decision REJECT
+```
+
+ERROR 흐름은 요청이 없는 상태에서 백엔드에 `--fds.demo-error.enabled=true`만 추가해 재기동하고 실행한다. 도구가 다음 평가와 그 결제의 재평가를 차례로 오류로 만든다. 재요청에서 같은 복구 ID와 완료 시각을 돌려 받고, DB에서는 최초 평가와 재평가가 한 행씩이어야 한다. 실행 후 앱을 기본값으로 다시 띄운다.
+
+```bash
+python3 ops/load-test/payment-failure-check.py error
+```
+
+### 부하 중 강제 종료와 이벤트별 중단 지점
+
+부하를 보내는 동안 별도 터미널에서 시험 백엔드 PID의 실행 명령이 위 JAR인지 확인하고, 부하 시작 9초 뒤 `kill -KILL "$backend_pid"`을 실행한다. DB와 수신기는 계속 실행한다. k6를 멈추고 즉시 장부와 결제 상태를 읽는다. 종료 직후 이 실행에 속한 미완료 장부가 0건이면 새 실행 ID로 다시 시도한다. 같은 JAR과 설정으로 재기동하고 8초 뒤 동일 쿼리를 실행한다.
+
+```bash
+export DONWORRY_LOAD_TEST_MODE=restart
+export DONWORRY_LOAD_TEST_RUN_ID="$(openssl rand -hex 16)"
+k6 run --out "json=/tmp/donworry-$DONWORRY_LOAD_TEST_RUN_ID.jsonl" ops/load-test/payment-baseline.js
+```
+
+재시작 타이밍을 특정해야 하는 별도 실행은 Java 21 JDK의 `jdb`로 시험 앱에만 붙인다. 앱을 시작할 때 `java -agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=127.0.0.1:15022 -jar …`로 실행하고, `jdb -attach 127.0.0.1:15022`에서 아래 중단점을 하나씩 건다. 행 번호는 `f0b36e84` 기준이다. 중단점에서 프로세스를 강제 종료하고, 디버거 없이 다시 기동해 장부와 관련 업무 상태를 읽는다. 각 실행은 새 합성 주문이나 아직 판정하지 않은 사건을 사용한다.
+
+| 확인할 상태 | 중단점 | 중단점을 건 뒤 실행 |
+| --- | --- | --- |
+| 매입 요청 전달 | `stop at com.donworry.settlement.listener.CaptureRequestedListener:17` | 정상 서명 결제 |
+| 매입 완료 전달 | `stop at com.donworry.payment.listener.CaptureCompletedListener:17` | 정상 서명 결제 |
+| 보류 이벤트가 사건 생성 전에 중단 | `stop at com.donworry.investigation.listener.PaymentHeldListener:22` | 세 번째 고액 결제 |
+| 사건은 있으나 보고서 요청 전 중단 | `stop at com.donworry.investigation.service.InvestigationAfterCommitListener:26` | 세 번째 고액 결제 |
+| 이미 저장된 보고서가 생성 중 중단 | `stop at com.donworry.investigation.report.service.FixedReportRunner:38` | 세 번째 고액 결제 |
+| 직원 판정 커밋 후 금융 조치 호출 전 중단 | `stop at com.donworry.investigation.service.InvestigationAfterCommitListener:44` | 담당 직원이 판정 |
+| 웹훅 HTTP 응답 뒤 발송 결과 기록 전 중단 | `stop at com.donworry.payment.service.PaymentSessionNotifier:145` | 첫 전송을 실패시키는 결제창 주문 |
+
+웹훅은 `python3 ops/load-test/payment-failure-check.py webhook --run "$run_id"`로 첫 전송을 실패시킨다. 세션에 `notify_attempts=1`이 기록되는 순간 백엔드를 강제 종료한다. 다시 기동하고 수신기의 `GET /results`에서 같은 이벤트 ID가 두 번 도착했고 서명 조회로 확인한 주문이 `CAPTURED`인지 대조한다.
+
+### 대조 SQL
+
+부하 테스트 DB에서 다음 읽기 쿼리를 실행한다. `@prefix`는 검증 도구가 출력한 실행 ID 또는 `K6-<DONWORRY_LOAD_TEST_RUN_ID>-`로 바꾼다. 리눅스 컨테이너의 Flyway 장부 이름은 대문자 `EVENT_PUBLICATION`이다.
+
+```sql
+SET @prefix = 'i22-실행ID';
+SELECT p.order_ref, p.payment_id, p.status, p.amount, p.decline_code,
+       (SELECT COUNT(*) FROM captures c WHERE c.payment_id = p.payment_id) AS captures,
+       (SELECT COUNT(*) FROM settlements s WHERE s.payment_id = p.payment_id) AS settlements,
+       (SELECT SUM(s.settlement_amount) FROM settlements s WHERE s.payment_id = p.payment_id) AS net_amount
+FROM payments p
+WHERE p.order_ref LIKE CONCAT(@prefix, '%')
+ORDER BY p.order_ref, p.payment_id;
+
+SELECT p.order_ref, f.result, f.risk_score, f.error_code,
+       f.original_evaluation_request_id IS NOT NULL AS reevaluated,
+       cp.case_id, d.decision, h.action_type, h.status AS handoff_status
+FROM payments p
+LEFT JOIN fds_evaluations f ON f.payment_id = p.payment_id
+LEFT JOIN case_payments cp ON cp.payment_id = p.payment_id
+LEFT JOIN payment_decisions d ON d.case_payment_id = cp.case_payment_id
+LEFT JOIN action_handoffs h ON h.decision_id = d.decision_id
+WHERE p.order_ref LIKE CONCAT(@prefix, '%')
+ORDER BY p.order_ref, f.evaluation_id;
+
+SELECT ID, SUBSTRING_INDEX(EVENT_TYPE, '.', -1) AS event_type,
+       LISTENER_ID, STATUS, COMPLETION_ATTEMPTS,
+       JSON_VALUE(SERIALIZED_EVENT, '$.paymentId') AS payment_id,
+       JSON_VALUE(SERIALIZED_EVENT, '$.caseId') AS case_id,
+       JSON_VALUE(SERIALIZED_EVENT, '$.handoffId') AS handoff_id
+FROM EVENT_PUBLICATION
+WHERE COMPLETION_DATE IS NULL ORDER BY PUBLICATION_DATE;
+
+SELECT pr.processing_stage, COUNT(*) AS pending_without_authorization
+FROM payments p LEFT JOIN payment_requests pr ON pr.payment_id = p.payment_id
+WHERE p.order_ref LIKE CONCAT(@prefix, '%') AND p.status = 'PENDING'
+  AND p.authorization_ref IS NULL
+GROUP BY pr.processing_stage;
+
+SELECT cp.payment_id, cp.case_id, r.report_id, r.report_version,
+       r.evidence_version, r.status, r.completed_at
+FROM case_payments cp LEFT JOIN ai_reports r ON r.case_id = cp.case_id
+WHERE cp.payment_id IN (SELECT payment_id FROM payments WHERE order_ref LIKE CONCAT(@prefix, '%'));
+
+SELECT order_ref, payment_id, notified_status, notify_attempts, notify_event_id,
+       next_notify_at IS NOT NULL AS retry_scheduled
+FROM payment_sessions WHERE order_ref LIKE CONCAT(@prefix, '%');
+```
