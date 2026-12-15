@@ -162,3 +162,113 @@ python3 ops/load-test/run-payment-baseline.py /tmp/donworry-k6/run-1
 정상 결제 시나리오의 검증에서는 요청마다 `ALLOW`, `CAPTURED`, 완료된 매입과 정산 예정금 한 건씩을 기대한다. HTTP 오류나 정상 경로에서 벗어난 주문이 있으면 결과를 저장하고 종료 상태로 알려준다. p95·p99는 실행별 수치와 표본 수를 함께 비교한다.
 
 [2026-12-14 첫 측정 결과](baseline-2026-12-14.md)에서 세 회차의 지연과 거래 대조 결과를 확인할 수 있다.
+
+## 로컬 결제창과 웹훅
+
+서명 결제와 별도로 [결제창·웹훅 계약](../../docs/decisions/0064-hosted-checkout-and-payment-webhook.md)을 검증한다. 돈워리 앱과 테스트 수신기는 각각 `127.0.0.1:18082`, `127.0.0.1:18083`에서 실행한다. 실제 CakeShop을 함께 확인할 때는 두 앱을 호스트에서 실행해 루프백 주소로 서로 연결한다.
+
+### 전용 환경 기동
+
+기존 [전용 DB와 테스트 키 준비](#전용-db와-테스트-키-준비)의 환경변수 세 개를 생성한다. 이 시나리오에는 아래 전용 Compose 프로젝트와 DB 포트를 사용한다. `/tmp/donworry-checkout`에 실행 설정과 시험 결과를 저장한다.
+
+```bash
+mkdir -p /tmp/donworry-checkout
+export DONWORRY_MONITORING_SCRAPE_PASSWORD="$(openssl rand -hex 24)"
+cat > /tmp/donworry-checkout/compose.yml <<'YAML'
+services:
+  mariadb:
+    ports: !override
+      - "127.0.0.1:13321:3306"
+YAML
+
+docker compose -p donworry-checkout -f ops/load-test/compose.yml \
+  -f /tmp/donworry-checkout/compose.yml up -d --wait mariadb
+```
+
+별도 터미널에서 Java 21로 돈워리를 기동한다. 웹훅 예약 작업과 로컬 수신 주소 허용은 이 시험 환경에서 켠다.
+
+```bash
+(
+  cd backend
+  DONWORRY_DB_HOST=127.0.0.1 DONWORRY_DB_PORT=13321 \
+  DONWORRY_DB_NAME=donworry_load_test DONWORRY_DB_USER=donworry_load_test \
+  DONWORRY_DB_PASSWORD="$DONWORRY_LOAD_TEST_DB_PASSWORD" \
+  DONWORRY_PUBLIC_BASE_URL=http://127.0.0.1:15173 \
+  ./gradlew --no-daemon bootRun --args='--spring.profiles.active=load-test-monitoring --server.address=127.0.0.1 --server.port=18082 --management.server.address=127.0.0.1 --payment.http.enabled=true --donworry.integration.legacy-import-enabled=true --donworry.scheduling.enabled=true --donworry.payment.webhook.allow-local-targets=true --settlement.completion.enabled=false'
+)
+```
+
+같은 시험 가맹점 키를 설정한 별도 터미널에서 테스트 수신기를 실행한다.
+
+```bash
+python3 ops/load-test/checkout-webhook-receiver.py
+```
+
+### 재전송과 단계별 부하
+
+먼저 정상 주문 한 건과 첫 전송 실패 주문 한 건을 각각 실행한다. `webhook`은 즉시 수신하고, `retry-once`는 같은 이벤트의 첫 전송에 HTTP 503을 반환한다. 기본 예약 작업은 5초마다 실행한다.
+
+```bash
+export DONWORRY_LOAD_TEST_MODE=one
+for webhook_mode in webhook retry-once; do
+  export DONWORRY_CHECKOUT_WEBHOOK="$webhook_mode"
+  export DONWORRY_LOAD_TEST_RUN_ID="$(openssl rand -hex 16)"
+  k6 run --out "json=/tmp/donworry-checkout/$DONWORRY_LOAD_TEST_RUN_ID.jsonl" \
+    ops/load-test/checkout-load.js
+done
+curl -fsS http://127.0.0.1:18083/results
+```
+
+최대 30초 동안 `/results`를 확인한다. 첫 실패 주문의 `evt_*_CAPTURED_A`가 두 번 도착하고, 서명 조회를 거친 해당 주문의 ID·`CAPTURED`·1,000원이 기록돼야 한다. `/results`의 주문은 가장 최근의 서명 조회 결과다. 같은 결제의 상태가 여러 번 알림으로 오면 서명 조회 건수가 완료 주문 건수를 넘을 수 있다.
+
+부하를 넣기 전 유휴 구간을 관찰한다. 다른 결제 트래픽 없이 스크레이프 사이에 15초를 두고 `hikaricp_connections_acquire_seconds_count`의 차이를 기록한다.
+
+```bash
+for sample in before after; do
+  curl -fsS -u "prometheus:$DONWORRY_MONITORING_SCRAPE_PASSWORD" \
+    http://127.0.0.1:19091/actuator/prometheus > "/tmp/donworry-checkout/idle-$sample.prom"
+  if [ "$sample" = before ]; then sleep 15; fi
+done
+
+export DONWORRY_LOAD_TEST_RUN_ID="$(openssl rand -hex 16)"
+export DONWORRY_LOAD_TEST_MODE=measure
+export DONWORRY_CHECKOUT_WEBHOOK=webhook
+k6 run --out "json=/tmp/donworry-checkout/$DONWORRY_LOAD_TEST_RUN_ID.jsonl" \
+  ops/load-test/checkout-load.js
+```
+
+예열 15초 뒤 초당 1 → 5 → 10건을 각 30초간 시작한다. `smoke`는 예열 2초와 단계당 3초를 사용한다. 결과 조회 간격은 0.5초이고 최대 10초 동안 기다린다. 원시 결과에서 `scenario`별로 `checkout_orders_captured`와 `http_reqs`를 합산해 단계 길이로 각각 나눈다. 단계 끝에 시작한 주문이 종료 유예 시간에 완료되어도 시작한 단계에 집계한다. 지연·오류는 고정 경로 이름 `session_create`, `checkout_open`, `checkout_submit`, `checkout_result`로 구분한다. 테스트 수신기의 서명 조회와 돈워리의 웹훅 발송은 `/results`로 각각 대조한다. 다음 실행은 새 실행 ID를 사용한다.
+
+계속 실패할 때의 중단은 기존 MariaDB 통합 테스트가 한도 직전의 세션으로 재현한다. 다음 예약 주기에 재전송하지 않는지, `donworry.payment.webhook.abandoned`가 한 번 증가하는지 확인한다.
+
+```bash
+cd backend
+./gradlew mariaDbTest --tests '*PaymentWebhookMariaDbTests'
+```
+
+관리 포트의 Prometheus 노출명은 `donworry_payment_webhook_abandoned_total`이다. 중단 시 앱 로그의 `결제 웹훅 재전송 중단`과 전용 DB의 `notify_attempts > 0 AND next_notify_at IS NULL`을 대조할 수 있다.
+
+### 실제 CakeShop 주문 확인
+
+CakeShop은 별도 전용 MariaDB에 Flyway를 적용한 뒤 그 저장소의 `seed-local.sql`과 문서의 샘플 계정을 사용한다. CakeShop에 같은 시험용 가맹점 키와 `PAYMENT_GATEWAY=own`, `DONWORRY_PAYMENT_ENABLED=true`, `DONWORRY_PAYMENT_BASE_URL=http://127.0.0.1:18082`, `DONWORRY_PAYMENT_SHOP_BASE_URL=http://127.0.0.1:18080`을 주입한다. 호스트 루프백의 18080 포트에서 앱을 시작한다.
+
+돈워리 프론트는 15173에서 실행하고 `/api` 요청을 18082로 넘긴다. 기존 개발 Vite 설정과 포트가 다르므로 이 시험에만 쓸 설정을 준비한다.
+
+```bash
+cat > /tmp/donworry-checkout/vite.config.mjs <<'JS'
+export default {
+  server: {
+    host: '127.0.0.1',
+    port: 15173,
+    strictPort: true,
+    proxy: { '/api': 'http://127.0.0.1:18082' },
+  },
+}
+JS
+cd frontend
+npm run dev -- --config /tmp/donworry-checkout/vite.config.mjs
+```
+
+CakeShop의 상품 → 주문서 → 돈워리 안전결제 → 모의 카드 제출 → 주문 상세로 이동한다. 브라우저에서 표시된 상태와 금액, 돈워리 최종 상태, CakeShop의 `donworry webhook` 수신 결과를 함께 확인한다. 서명 재조회 뒤 `UNCHANGED`이면 해당 시점의 주문 상태가 조회 결과와 이미 일치했다는 뜻이다.
+
+[2026-12-15 결제창·웹훅 측정 결과](checkout-2026-12-15.md)에서 단계별 요청과 거래 대조를 확인할 수 있다.

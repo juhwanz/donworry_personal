@@ -15,6 +15,7 @@ import com.donworry.payment.entity.PaymentSession;
 import com.donworry.payment.repository.PaymentRepository;
 import com.donworry.payment.repository.PaymentSessionRepository;
 import com.sun.net.httpserver.HttpServer;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -79,6 +80,9 @@ class PaymentWebhookMariaDbTests {
 
     @Autowired
     JsonMapper json;
+
+    @Autowired
+    MeterRegistry registry;
 
     @MockitoBean
     MerchantSecretService secrets;
@@ -223,6 +227,8 @@ class PaymentWebhookMariaDbTests {
         responseStatus.set(500);
         Ids ids = heldSessionWithNotifyUrl();
         retryingFor(ids, "evt_" + ids.paymentId() + "_HELD_A", PaymentSession.NOTIFY_MAX_ATTEMPTS - 1);
+        var abandoned = registry.get("donworry.payment.webhook.abandoned").counter();
+        double before = abandoned.count();
 
         runAndSettle();
 
@@ -231,9 +237,11 @@ class PaymentWebhookMariaDbTests {
         assertThat(stopped.getNextNotifyAt()).isNull();
         assertThat(stopped.getNotifiedStatus()).isEqualTo("HELD");
         assertThat(stopped.getNotifyAttempts()).isEqualTo(PaymentSession.NOTIFY_MAX_ATTEMPTS);
+        assertThat(abandoned.count()).isEqualTo(before + 1);
 
         runAndSettle();
         assertThat(received).hasSize(1);
+        assertThat(abandoned.count()).isEqualTo(before + 1);
         assertThat(sessions.findById(ids.sessionId()).orElseThrow().getNextNotifyAt())
                 .isNull();
 
