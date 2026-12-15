@@ -59,3 +59,13 @@ k6는 요청 시작 889건과 응답 기록 592건을 남겼다. 응답 기록�
 - `./gradlew bootJar`로 `f0b36e84` 백엔드를 패키징했다. `./gradlew -PmariaDbShard=payment-fds mariaDbTest --tests '*PaymentFdsReevaluationMariaDbTests' --tests '*PaymentWebhookMariaDbTests' --tests '*PaymentHttpMariaDbTests'`에서 46개가 통과했다.
 - Python 검증 도구를 실행하고 `py_compile`로 구문을 검사했다. k6의 `baseline`, `smoke`, `restart` 실행 옵션을 검사했고, `smoke`와 `restart` 모드를 실제로 실행했다. `git diff --check`를 통과했다.
 - 이미 저장된 `PENDING` 고정 문장 보고서는 복구를 확인했다. 실제 AI 서버에 접수된 `RUNNING` 보고서와 장시간 부하, 전체 백엔드 검사, #23·#24 반영 뒤 재측정은 이번에 실행하지 않았다.
+
+## 1차 측정 이후 예외 경로 추가 검증
+
+같은 백엔드 `f0b36e84`와 새 시험 DB로 실행했다. 이전 도구가 동시 제출의 일부 HTTP 오류와 결제창 재제출 오류를 실패로 처리하지 않는 문제를 회귀 검사로 재현했다. 변경 후에는 각 요청의 응답을 확인하고, 예상 밖 HTTP 응답과 연결 오류에서 실행이 실패한다.
+
+- 기본 HikariCP 풀 한도 10에서 동일 키 서명 결제 12건 중 `500 PAYMENT_INTERNAL_ERROR` 11건과 `503 PAYMENT_PROCESSING_UNAVAILABLE` 1건을 받았다. 풀의 연결 10개가 모두 사용 중인 상태에서 연결 획득이 30초 만에 실패한 로그를 확인했다. 검증 도구는 HTTP 500으로 실패했다. 이 주문은 DB에 `PENDING` 한 건으로 남았다.
+- 같은 시나리오를 시험 앱의 풀 한도 24로 실행했을 때는 서명 결제 12건이 모두 `202`, 결제창 8건은 `200` 1건과 `503 PAYMENT_PROCESSING_UNAVAILABLE` 7건이었다. 두 경로 모두 결제·매입·정산 예정이 한 건씩이었다. 결제창의 재제출 두 차례가 통과했고 수신기에 최종 웹훅이 한 번 도착했다.
+- 최초 평가만 `ERROR`인 결제 5는 재평가에서 `ALLOW`와 `COMPLETED`를 반환했고 최종 `CAPTURED`에 도달했다. DB에는 최초 `ERROR`와 재평가 `ALLOW`가 각 1건, 매입과 정산 예정도 각 1건이었다. 재평가도 `ERROR`를 낸 결제 4는 `MANUAL_REVIEW`와 `PENDING`에 머물렀다.
+- 기본 풀 한도에서 `RECEIVED`(결제 6)와 `EVALUATED`(결제 7)에 각각 중단점을 걸고 강제 종료했다. 재시작 후 두 결제 모두 승인 참조와 이벤트 기록 없이 `PENDING`이었다. 최초 본문과 멱등 키로 다시 제출하자 같은 결제 ID가 `CAPTURED`에 도달했다. 각 결제의 평가·매입·정산 예정은 한 건씩이었다. 확인 범위는 단계별 대표 주문 한 건의 재요청이다.
+- `python3 -m unittest discover -s ops/load-test -p 'test_payment_failure_check.py'` 6개 및 Python 구문 검사, `git diff --check`가 통과했다.

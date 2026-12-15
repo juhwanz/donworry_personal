@@ -25,6 +25,7 @@ ORIGIN = "http://127.0.0.1:18082"
 RECEIVER = "http://127.0.0.1:18083"
 PAYMENTS = "/api/payments"
 MERCHANT = "CAKESHOP"
+REQUEST_TIMEOUT = 40
 
 
 def check(condition, message):
@@ -39,7 +40,7 @@ def encode(data):
 def signed(method, target, data=b"", attempt=""):
     key = base64.b64decode(os.environ["DONWORRY_MERCHANT_HMAC_CAKESHOP"], validate=True)
     check(len(key) >= 32, "시험 가맹점 키가 32바이트 미만입니다.")
-    return send(ORIGIN, MERCHANT, key, method, target, data, attempt)
+    return send(ORIGIN, MERCHANT, key, method, target, data, attempt, timeout=REQUEST_TIMEOUT)
 
 
 def checkout_request(target, body=None):
@@ -47,11 +48,15 @@ def checkout_request(target, body=None):
     if body is not None:
         request.add_header("Content-Type", "application/json")
     try:
-        response = build_opener(NoRedirect()).open(request, timeout=15)
+        response = build_opener(NoRedirect()).open(request, timeout=REQUEST_TIMEOUT)
     except HTTPError as error:
         response = error
     with response:
-        return response.status, json.load(response)
+        try:
+            data = json.load(response)
+        except ValueError:
+            data = {}
+        return response.status, data if isinstance(data, dict) else {}
 
 
 def customer_ref():
@@ -77,9 +82,25 @@ def concurrent(count, call):
 
     with ThreadPoolExecutor(max_workers=count) as pool:
         futures = [pool.submit(submit) for _ in range(count)]
-        results = [future.result() for future in futures]
+        results = []
+        transport_errors = Counter()
+        for future in futures:
+            try:
+                results.append(future.result())
+            except OSError as error:
+                transport_errors[type(error).__name__] += 1
     print("동시 요청 HTTP 분포", dict(sorted(Counter(status for status, _ in results).items())))
+    check(not transport_errors, f"동시 요청에서 HTTP 응답을 받지 못했습니다. {dict(transport_errors)}")
     return results
+
+
+def check_duplicate_responses(responses, accepted_statuses):
+    for status, data in responses:
+        code = data.get("code") or "(코드 없음)"
+        check(
+            status in accepted_statuses or (status, code) == (503, "PAYMENT_PROCESSING_UNAVAILABLE"),
+            f"동시 요청에서 예상 밖 응답 HTTP {status} {code}",
+        )
 
 
 def wait_for_payment(payment_id, expected):
@@ -98,6 +119,7 @@ def signed_duplicates(run):
     raw = encode(body)
     attempt = str(uuid4())
     responses = concurrent(12, lambda: signed("POST", PAYMENTS, raw, attempt))
+    check_duplicate_responses(responses, (200, 202))
     accepted_ids = {data["paymentId"] for status, data in responses if status in (200, 202)}
     check(len(accepted_ids) == 1, f"같은 키로 접수된 결제 ID: {accepted_ids}")
     payment_id = accepted_ids.pop()
@@ -107,6 +129,36 @@ def signed_duplicates(run):
     status, data = signed("POST", PAYMENTS, encode({**body, "amount": 2000}), attempt)
     check((status, data.get("code")) == (409, "IDEMPOTENCY_KEY_CONFLICT"), "다른 본문이 충돌로 거절되지 않았습니다.")
     print(f"동일 키 대조 대상 {order} {payment_id}")
+
+
+def submit_for_interruption(run, request_file):
+    body = payment(f"{run}-interrupted")
+    attempt = str(uuid4())
+    with request_file.open("x", encoding="utf-8") as file:
+        json.dump({"body": body, "attempt": attempt}, file)
+    print(f"중단 대조 대상 {body['orderRef']}. 요청 본문과 키 저장 위치 {request_file}", flush=True)
+    status, data = signed("POST", PAYMENTS, encode(body), attempt)
+    check(status in (200, 202), f"최초 결제 제출 실패 HTTP {status} {data.get('code')}")
+
+
+def retry_interrupted(request_file, payment_id):
+    with request_file.open(encoding="utf-8") as file:
+        saved = json.load(file)
+    target = f"{PAYMENTS}/{payment_id}"
+    status, current = signed("GET", target)
+    expected_order = saved["body"]["orderRef"]
+    check(
+        status == 200 and current.get("orderRef") == expected_order
+        and current.get("paymentStatus") == "PENDING" and current.get("authorized") is False,
+        f"결제 {payment_id}가 재요청 전 미승인 PENDING 시험 주문 {expected_order}와 일치하지 않습니다.",
+    )
+    status, response = signed("POST", PAYMENTS, encode(saved["body"]), saved["attempt"])
+    check(
+        status in (200, 202) and response.get("paymentId") == payment_id,
+        f"동일 키 재요청에서 기존 결제를 반환하지 않았습니다. HTTP {status} {response.get('code')}",
+    )
+    wait_for_payment(payment_id, "CAPTURED")
+    print(f"중단 결제 재개 대조 대상 {expected_order} {payment_id}")
 
 
 def create_session(order, notify, **fields):
@@ -130,13 +182,29 @@ def checkout_duplicates(run):
     check(status == 200, f"결제창 열기 실패 HTTP {status}")
     body = {"card": "A", "deviceId": str(uuid4())}
     responses = concurrent(8, lambda: checkout_request(target + "/payments", body))
-    check(any(status == 200 for status, _ in responses), "동시 결제에서 성공 응답이 없습니다.")
+    check_duplicate_responses(responses, (200,))
+    submitted = [data for status, data in responses if status == 200]
+    check(submitted, "동시 결제에서 성공 응답이 없습니다.")
+    check(
+        all(data.get("paymentStatus") in ("PENDING", "CAPTURED") for data in submitted),
+        "동시 결제 응답에 예상과 다른 결제 상태가 있습니다.",
+    )
     status, repeated = checkout_request(target + "/payments", body)
-    print("결제창 재제출 결과", status, repeated.get("paymentStatus") or repeated.get("code"))
+    check(
+        status == 200 and repeated.get("paymentStatus") in ("PENDING", "CAPTURED"),
+        f"결제창 재제출 실패 HTTP {status} {repeated.get('code') or repeated.get('paymentStatus')}",
+    )
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
         status, result = checkout_request(target + "/result")
-        if status == 200 and result.get("paymentStatus") == "CAPTURED":
+        if status == 200 and result.get("paymentStatus") == "CAPTURED" and result.get("authorized") is True:
+            status, opened = checkout_request(target)
+            check(status == 200 and opened.get("orderRef") == order, f"결제창 새로고침 실패 HTTP {status}")
+            status, repeated = checkout_request(target + "/payments", body)
+            check(
+                status == 200 and repeated.get("paymentStatus") == "CAPTURED" and repeated.get("authorized") is True,
+                f"매입 후 결제창 재제출 실패 HTTP {status} {repeated.get('code') or repeated.get('paymentStatus')}",
+            )
             print(f"결제창 대조 대상 {order}")
             return
         time.sleep(0.25)
@@ -152,7 +220,7 @@ def error_route(request, scenario):
     return request("POST", "/api/demo/fds-errors/next?" + query, csrf=True)
 
 
-def fds_error(run, default):
+def fds_error(run, default=False, retry_error=True):
     request = staff()
     scenario = "TRANSIENT_FDS_RULE_DATA_UNAVAILABLE"
     status, data = error_route(request, scenario)
@@ -166,17 +234,29 @@ def fds_error(run, default):
     payment_id = data.get("paymentId")
     check(status in (200, 202) and payment_id, "FDS 평가 오류 결제 접수 실패")
     wait_for_payment(payment_id, "PENDING")
-    status, data = error_route(request, scenario)
-    check(status == 204, "재평가 오류 준비 실패")
+    if retry_error:
+        status, data = error_route(request, scenario)
+        check(status == 204, "재평가 오류 준비 실패")
     target = f"/api/payment-operations/{payment_id}/fds-reevaluations"
+    expected = ("MANUAL_REVIEW", "ERROR", "PENDING") if retry_error else ("COMPLETED", "ALLOW", "CAPTURED")
+    recovery_status, evaluation, final_payment_status = expected
     status, result = request("POST", target, csrf=True)
     print("재평가", status, result)
-    check(status == 200 and result.get("status") == "MANUAL_REVIEW"
-          and result.get("evaluationResult") == "ERROR", "재평가 오류가 수동 검토로 남지 않았습니다.")
+    check(
+        status == 200 and result.get("paymentId") == payment_id and result.get("recoveryId") is not None
+        and result.get("completedAt") and (result.get("status"), result.get("evaluationResult"))
+        == (recovery_status, evaluation),
+        f"재평가 결과가 {recovery_status}/{evaluation}와 일치하지 않습니다.",
+    )
+    wait_for_payment(payment_id, final_payment_status)
     status, repeated = request("POST", target, csrf=True)
     print("두 번째 재평가 요청", status, repeated)
-    check(status == 200 and result == repeated, "다시 요청했을 때 기존 재평가 결과와 다릅니다.")
-    wait_for_payment(payment_id, "PENDING")
+    stable_fields = ("paymentId", "recoveryId", "status", "evaluationResult", "completedAt")
+    check(
+        status == 200 and all(result[field] == repeated.get(field) for field in stable_fields)
+        and repeated.get("paymentStatus") == final_payment_status,
+        "다시 요청했을 때 기존 재평가 결과와 다릅니다.",
+    )
     print(f"FDS ERROR 대조 대상 {order} {payment_id}")
 
 
@@ -253,12 +333,24 @@ def webhook_retry(run):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("scenario", choices=["duplicates", "fds", "default-error-route", "error", "decision", "webhook"])
+    parser.add_argument("scenario", choices=[
+        "duplicates", "fds", "default-error-route", "error", "error-recovered",
+        "interrupt-submit", "retry", "decision", "webhook",
+    ])
     parser.add_argument("--run", default="i22-" + uuid4().hex[:12])
     parser.add_argument("--case-id", type=int)
     parser.add_argument("--decision", choices=["ACCEPT", "REJECT"])
+    parser.add_argument("--request-file", type=Path)
+    parser.add_argument("--payment-id", type=int)
     args = parser.parse_args()
-    check(args.run.isascii() and args.run.replace("-", "").isalnum(), "실행 ID에는 영문·숫자·하이픈만 쓸 수 있습니다.")
+    if not args.run.isascii() or not args.run.replace("-", "").isalnum():
+        parser.error("실행 ID에는 영문·숫자·하이픈만 쓸 수 있습니다.")
+    if args.scenario in ("interrupt-submit", "retry") and args.request_file is None:
+        parser.error(f"{args.scenario}에는 --request-file이 필요합니다.")
+    if args.scenario == "retry" and (args.payment_id is None or args.payment_id <= 0):
+        parser.error("retry에는 중단 직후 DB에서 확인한 양의 --payment-id가 필요합니다.")
+    if args.scenario == "decision" and (args.case_id is None or args.decision is None):
+        parser.error("decision에는 --case-id와 --decision이 필요합니다.")
     print("실행 ID", args.run)
     if args.scenario == "duplicates":
         status, _ = signed("POST", "/api/merchant-connections/check")
@@ -267,14 +359,16 @@ def main():
         checkout_duplicates(args.run)
     elif args.scenario == "fds":
         fds_control(args.run)
+    elif args.scenario == "interrupt-submit":
+        submit_for_interruption(args.run, args.request_file)
+    elif args.scenario == "retry":
+        retry_interrupted(args.request_file, args.payment_id)
     elif args.scenario == "decision":
-        if args.case_id is None or args.decision is None:
-            parser.error("decision에는 --case-id와 --decision이 필요합니다.")
         decide(args.case_id, args.decision)
     elif args.scenario == "webhook":
         webhook_retry(args.run)
     else:
-        fds_error(args.run, default=args.scenario == "default-error-route")
+        fds_error(args.run, default=args.scenario == "default-error-route", retry_error=args.scenario != "error-recovered")
 
 
 if __name__ == "__main__":

@@ -303,6 +303,8 @@ python3 ops/load-test/payment-failure-check.py duplicates --run "$run_id"
 python3 ops/load-test/payment-failure-check.py fds --run "$run_id"
 ```
 
+중복 요청은 각 경로의 정상 응답과 `503 PAYMENT_PROCESSING_UNAVAILABLE`을 집계한다. 그 밖의 응답과 연결 오류는 실패로 처리한다. 결제창은 동시 제출 직후와 매입이 끝난 뒤 새로고침한 상태에서 각각 다시 제출해 상태를 확인한다.
+
 보류는 같은 합성 고객·카드·기기로 60만 원 결제를 세 번 보내 만든다. 세 번째에 고액 30점과 단시간 반복 30점이 합산된다. 거절 고객은 첫 결제 후 카드와 기기를 모두 바꿔 고액 30점과 신규 카드·기기 각 25점을 합산한다. 결제창으로도 거절을 확인한다.
 
 보고서가 완성되면 `fds` 실행이 출력한 `accept-3`과 `void-3`의 사건 ID로 각각 판정한다. 정상일 때 해당 사건은 각각 `CAPTURED`, `VOIDED`로 끝나고 인계는 한 행씩 남는다.
@@ -312,10 +314,11 @@ python3 ops/load-test/payment-failure-check.py decision --case-id "$accept_case"
 python3 ops/load-test/payment-failure-check.py decision --case-id "$void_case" --decision REJECT
 ```
 
-ERROR 흐름은 요청이 없는 상태에서 백엔드에 `--fds.demo-error.enabled=true`만 추가해 재기동하고 실행한다. 도구가 다음 평가와 그 결제의 재평가를 차례로 오류로 만든다. 재요청에서 같은 복구 ID와 완료 시각을 돌려 받고, DB에서는 최초 평가와 재평가가 한 행씩이어야 한다. 실행 후 앱을 기본값으로 다시 띄운다.
+ERROR 흐름은 요청이 없는 상태에서 백엔드에 `--fds.demo-error.enabled=true`를 추가해 재기동하고 실행한다. `error`에서는 최초 평가와 재평가를 모두 오류로 만들어 수동 검토에 남는지 확인한다. `error-recovered`에서는 최초 평가에만 오류를 넣어 재평가가 `ALLOW`로 끝나고 결제가 `CAPTURED`까지 가는지 확인한다. 두 경로 모두 재평가 재요청에서 같은 복구 ID와 완료 시각을 돌려받고, DB에는 최초 평가와 재평가가 한 행씩 있어야 한다. 실행 후 앱을 기본값으로 다시 띄운다.
 
 ```bash
 python3 ops/load-test/payment-failure-check.py error
+python3 ops/load-test/payment-failure-check.py error-recovered
 ```
 
 ### 부하 중 강제 종료와 이벤트별 중단 지점
@@ -341,6 +344,31 @@ k6 run --out "json=/tmp/donworry-$DONWORRY_LOAD_TEST_RUN_ID.jsonl" ops/load-test
 | 웹훅 HTTP 응답 뒤 발송 결과 기록 전 중단 | `stop at com.donworry.payment.service.PaymentSessionNotifier:145` | 첫 전송을 실패시키는 결제창 주문 |
 
 웹훅은 `python3 ops/load-test/payment-failure-check.py webhook --run "$run_id"`로 첫 전송을 실패시킨다. 세션에 `notify_attempts=1`이 기록되는 순간 백엔드를 강제 종료한다. 다시 기동하고 수신기의 `GET /results`에서 같은 이벤트 ID가 두 번 도착했고 서명 조회로 확인한 주문이 `CAPTURED`인지 대조한다.
+
+### 이벤트가 기록되기 전에 중단된 결제 재요청
+
+시험 가맹점 [연결 확인](#정상-결제-한-건-실행)을 마친 뒤, 로컬 앱의 디버거에서 `PaymentRequestFlowService`에 아래 두 중단점을 각각 건다. 각 실행에 새 시험 주문과 새 요청 파일을 사용한다. 행 번호는 백엔드 `f0b36e84` 기준이다.
+
+| 요청 단계 | 중단점 |
+| --- | --- |
+| `RECEIVED` · 요청 접수 직후 | `stop at com.donworry.payment.service.PaymentRequestFlowService:21` |
+| `EVALUATED` · FDS 평가 저장 뒤, 승인 호출 전 | `stop at com.donworry.payment.service.PaymentRequestFlowService:40` |
+
+```bash
+request_dir="$(mktemp -d)"
+run_id="i22-$(openssl rand -hex 6)"
+python3 ops/load-test/payment-failure-check.py interrupt-submit --run "$run_id" \
+  --request-file "$request_dir/request.json"
+```
+
+도구는 요청 본문과 멱등 키를 파일에 적은 뒤 시험 결제를 보낸다. 중단점에서 시험 백엔드를 강제 종료한다. 최초 HTTP 요청은 연결이 끊기고, 요청 파일은 재요청에 쓴다. DB에서 출력된 주문 참조의 결제 ID·`processing_stage`·미완료 이벤트 수를 확인한다. 서버를 다시 띄운 뒤 재요청 전에도 미승인 `PENDING`인지 대조하고, 아래 명령에 해당 결제 ID를 전달한다.
+
+```bash
+python3 ops/load-test/payment-failure-check.py retry --request-file "$request_dir/request.json" \
+  --payment-id "$payment_id"
+```
+
+도구는 재요청 전 주문 참조와 미승인 `PENDING` 상태를 확인하고, 기존 본문과 키로 동일 결제 ID가 반환돼 `CAPTURED`가 될 때까지 조회한다. 아래 SQL로 평가·매입·정산 예정이 각각 한 행인지 확인한다.
 
 ### 대조 SQL
 
