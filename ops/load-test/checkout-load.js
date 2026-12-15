@@ -23,6 +23,9 @@ if (!/^[a-f0-9]{32}$/.test(runId) || !["smoke", "measure", "one"].includes(mode)
 if (!["webhook", "retry-once", "always-fail"].includes(webhookMode)) {
   throw new Error("웹훅 수신 모드가 잘못됐습니다.");
 }
+if (webhookMode === "retry-once" && mode !== "one") {
+  throw new Error("웹훅 재전송은 one 모드에서 검증하세요.");
+}
 
 function loadTestKey() {
   try {
@@ -56,7 +59,7 @@ function stage(rate, duration, startTime) {
 
 export const options = {
   scenarios: mode === "one" ? {
-    one: { executor: "shared-iterations", vus: 1, iterations: 1, maxDuration: "30s" },
+    one: { executor: "shared-iterations", vus: 1, iterations: 1, maxDuration: "60s" },
   } : {
     warmup: stage(1, warmupSeconds, 0),
     rate_1: stage(1, stageSeconds, warmupSeconds),
@@ -82,10 +85,11 @@ function uuid() {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-function request(method, path, name, body = null, headers = {}) {
-  const response = http.request(method, origin + path, body, {
+function request(method, url, name, body = null, headers = {}) {
+  const response = http.request(method, url, body, {
     headers,
     tags: { name },
+    redirects: 0,
     timeout: "3s",
     responseType: "text",
     responseCallback: http.expectedStatuses(200),
@@ -117,7 +121,7 @@ function createSession(orderRef, customerRef) {
     "DONWORRY-HMAC-V1", merchant, timestamp, nonce, "POST", sessionPath,
     contentType, attempt, crypto.sha256(body, "hex"),
   ].join("\n");
-  return request("POST", sessionPath, "session_create", body, {
+  return request("POST", origin + sessionPath, "session_create", body, {
     "Content-Type": contentType,
     "X-Merchant-Code": merchant,
     "X-Timestamp": timestamp,
@@ -131,20 +135,36 @@ function checkout(orderRef, customerRef) {
   const session = createSession(orderRef, customerRef);
   if (!/^pss_[a-fA-F0-9]{32}$/.test(session?.sessionKey || "")) return false;
 
-  const path = "/api/checkout/" + session.sessionKey;
-  const opened = request("GET", path, "checkout_open");
+  const url = origin + "/api/checkout/" + session.sessionKey;
+  const opened = request("GET", url, "checkout_open");
   if (opened?.orderRef !== orderRef || opened?.amount !== 1000 || opened?.expired) return false;
 
-  const submitted = request("POST", path + "/payments", "checkout_submit",
+  const submitted = request("POST", url + "/payments", "checkout_submit",
     JSON.stringify({ card: "A", deviceId: uuid() }), { "Content-Type": contentType });
   if (!submitted) return false;
 
   const deadline = Date.now() + 10000;
   do {
-    const result = request("GET", path + "/result", "checkout_result");
+    const result = request("GET", url + "/result", "checkout_result");
     if (result?.paymentStatus === "CAPTURED") return result.authorized === true;
     if (!result || (result.paymentStatus && result.paymentStatus !== "PENDING")) return false;
     sleep(0.5);
+  } while (Date.now() < deadline);
+  return false;
+}
+
+function verifyWebhook(orderRef) {
+  const deadline = Date.now() + 30000;
+  const expectedDelivery = webhookMode === "retry-once" ? "retried" : "received";
+  do {
+    const results = request("GET", receiver + "/results", "webhook_reconcile");
+    if (!results) return false;
+    const payment = results.orders?.[orderRef];
+    if (payment?.paymentStatus === "CAPTURED" && payment.authorized === true && payment.amount === 1000) {
+      const event = `evt_${payment.paymentId}_CAPTURED_A`;
+      if (results.deliveries?.[orderRef]?.[event] === expectedDelivery) return true;
+    }
+    sleep(1);
   } while (Date.now() < deadline);
   return false;
 }
@@ -160,4 +180,7 @@ export default function () {
   const captured = checkout(orderRef, customerRef);
   completed.add(captured ? 1 : 0);
   incomplete.add(captured ? 0 : 1);
+  if (captured && mode === "one" && webhookMode !== "always-fail" && !verifyWebhook(orderRef)) {
+    exec.test.fail("이 실행의 주문에서 웹훅 도착과 서명 조회 결과를 확인하지 못했습니다.");
+  }
 }

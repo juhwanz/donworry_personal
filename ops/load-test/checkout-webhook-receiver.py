@@ -46,6 +46,7 @@ class Receiver(BaseHTTPRequestHandler):
                 "attempts": dict(self.server.attempts),
                 "signedLookups": self.server.lookups,
                 "orders": dict(self.server.orders),
+                "deliveries": {order: dict(events) for order, events in self.server.deliveries.items()},
             }
         self.reply(200, results)
 
@@ -87,11 +88,19 @@ class Receiver(BaseHTTPRequestHandler):
         if not isinstance(payload, dict) or payload.get("eventId") != event or payload.get("paymentId") != payment_id:
             self.reply(400)
             return
+        order_ref = payload.get("orderRef")
+        if not isinstance(order_ref, str) or not order_ref:
+            self.reply(400)
+            return
 
         with self.server.lock:
             self.server.attempts[event] += 1
-            attempt = self.server.attempts[event]
-        if mode == "/always-fail" or (mode == "/retry-once" and attempt == 1):
+            reject_first = False
+            if mode == "/retry-once":
+                events = self.server.deliveries.setdefault(order_ref, {})
+                reject_first = event not in events
+                events.setdefault(event, "rejected")
+        if mode == "/always-fail" or reject_first:
             self.reply(503)
             return
 
@@ -102,15 +111,18 @@ class Receiver(BaseHTTPRequestHandler):
         except (URLError, TimeoutError):
             self.reply(502)
             return
-        if status != 200 or payment.get("paymentId") != payment_id or not payment.get("orderRef"):
+        if status != 200 or payment.get("paymentId") != payment_id or payment.get("orderRef") != order_ref:
             self.reply(502)
             return
 
         changed_at = datetime.fromisoformat(payment["statusChangedAt"])
         with self.server.lock:
-            previous = self.server.orders.get(payment["orderRef"])
+            previous = self.server.orders.get(order_ref)
             if previous is None or changed_at >= datetime.fromisoformat(previous["statusChangedAt"]):
-                self.server.orders[payment["orderRef"]] = payment
+                self.server.orders[order_ref] = payment
+            self.server.deliveries.setdefault(order_ref, {})[event] = (
+                "retried" if mode == "/retry-once" else "received"
+            )
         self.reply(204)
 
 
@@ -127,6 +139,7 @@ def main():
         server.attempts = Counter()
         server.lookups = 0
         server.orders = {}
+        server.deliveries = {}
         print(f"테스트 수신기 http://127.0.0.1:{PORT}", flush=True)
         server.serve_forever()
 

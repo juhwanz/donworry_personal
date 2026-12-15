@@ -209,17 +209,20 @@ python3 ops/load-test/checkout-webhook-receiver.py
 먼저 정상 주문 한 건과 첫 전송 실패 주문 한 건을 각각 실행한다. `webhook`은 즉시 수신하고, `retry-once`는 같은 이벤트의 첫 전송에 HTTP 503을 반환한다. 기본 예약 작업은 5초마다 실행한다.
 
 ```bash
-export DONWORRY_LOAD_TEST_MODE=one
-for webhook_mode in webhook retry-once; do
-  export DONWORRY_CHECKOUT_WEBHOOK="$webhook_mode"
-  export DONWORRY_LOAD_TEST_RUN_ID="$(openssl rand -hex 16)"
-  k6 run --out "json=/tmp/donworry-checkout/$DONWORRY_LOAD_TEST_RUN_ID.jsonl" \
-    ops/load-test/checkout-load.js
-done
-curl -fsS http://127.0.0.1:18083/results
+(
+  set -e
+  export DONWORRY_LOAD_TEST_MODE=one
+  for webhook_mode in webhook retry-once; do
+    export DONWORRY_CHECKOUT_WEBHOOK="$webhook_mode"
+    export DONWORRY_LOAD_TEST_RUN_ID="$(openssl rand -hex 16)"
+    k6 run --out "json=/tmp/donworry-checkout/$DONWORRY_LOAD_TEST_RUN_ID.jsonl" \
+      ops/load-test/checkout-load.js
+  done
+  curl -fsS http://127.0.0.1:18083/results
+)
 ```
 
-최대 30초 동안 `/results`를 확인한다. 첫 실패 주문의 `evt_*_CAPTURED_A`가 두 번 도착하고, 서명 조회를 거친 해당 주문의 ID·`CAPTURED`·1,000원이 기록돼야 한다. `/results`의 주문은 가장 최근의 서명 조회 결과다. 같은 결제의 상태가 여러 번 알림으로 오면 서명 조회 건수가 완료 주문 건수를 넘을 수 있다.
+`one` 모드는 매입 뒤 최대 30초 동안 `/results`에서 같은 주문의 서명 조회 결과를 확인한다. 정상 전송과 재전송 모두 `CAPTURED`·승인 완료·1,000원이 일치해야 통과한다. `retry-once`에서는 수신기가 최종 `CAPTURED` 이벤트를 처음 거절하고, 같은 이벤트를 다시 받아 서명 조회까지 성공해야 통과한다. 결과를 확인할 수 없으면 k6는 실패로 종료한다. `always-fail`은 중단 상태를 관찰하기 위해 웹훅을 계속 거절하므로 k6에서 수신 성공을 검사하지 않는다. 같은 결제의 상태가 여러 번 알림으로 오면 서명 조회 건수가 완료 주문 건수를 넘을 수 있다.
 
 부하를 넣기 전 유휴 구간을 관찰한다. 다른 결제 트래픽 없이 스크레이프 사이에 15초를 두고 `hikaricp_connections_acquire_seconds_count`의 차이를 기록한다.
 
