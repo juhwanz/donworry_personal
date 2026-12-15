@@ -305,6 +305,8 @@ python3 ops/load-test/payment-failure-check.py fds --run "$run_id"
 
 중복 요청은 각 경로의 정상 응답과 `503 PAYMENT_PROCESSING_UNAVAILABLE`을 집계한다. 그 밖의 응답과 연결 오류는 실패로 처리한다. 결제창은 동시 제출 직후와 매입이 끝난 뒤 새로고침한 상태에서 각각 다시 제출해 상태를 확인한다.
 
+결제와 결제창의 결과 조회는 HTTP `200`인 `PENDING`에서만 반복한다. 조회 중 HTTP 오류나 예상과 다른 최종 상태를 만나면 실패로 처리한다. 각 조회에 남은 대기 시간만 사용해 최대 20초 동안 확인한다.
+
 보류는 같은 합성 고객·카드·기기로 60만 원 결제를 세 번 보내 만든다. 세 번째에 고액 30점과 단시간 반복 30점이 합산된다. 거절 고객은 첫 결제 후 카드와 기기를 모두 바꿔 고액 30점과 신규 카드·기기 각 25점을 합산한다. 결제창으로도 거절을 확인한다.
 
 보고서가 완성되면 `fds` 실행이 출력한 `accept-3`과 `void-3`의 사건 ID로 각각 판정한다. 정상일 때 해당 사건은 각각 `CAPTURED`, `VOIDED`로 끝나고 인계는 한 행씩 남는다.
@@ -372,10 +374,11 @@ python3 ops/load-test/payment-failure-check.py retry --request-file "$request_di
 
 ### 대조 SQL
 
-부하 테스트 DB에서 다음 읽기 쿼리를 실행한다. `@prefix`는 검증 도구가 출력한 실행 ID 또는 `K6-<DONWORRY_LOAD_TEST_RUN_ID>-`로 바꾼다. 리눅스 컨테이너의 Flyway 장부 이름은 대문자 `EVENT_PUBLICATION`이다.
+부하 테스트 DB에서 다음 읽기 쿼리를 실행한다. `@prefix`는 검증 도구가 출력한 실행 ID에 `-`를 붙인 값 또는 `K6-<DONWORRY_LOAD_TEST_RUN_ID>-`로 바꾼다. 미완료 장부는 이 접두사로 찾은 결제·사건·인계에서 결제 생성 이후 발행된 행을 센다. 연결된 결제가 여러 건인 사건의 같은 장부 행도 한 번만 집계한다. 리눅스 컨테이너의 Flyway 장부 이름은 대문자 `EVENT_PUBLICATION`이다.
 
 ```sql
-SET @prefix = 'i22-실행ID';
+SET @prefix = 'i22-실행ID-';
+SET time_zone = '+00:00';
 SELECT p.order_ref, p.payment_id, p.status, p.amount, p.decline_code,
        (SELECT COUNT(*) FROM captures c WHERE c.payment_id = p.payment_id) AS captures,
        (SELECT COUNT(*) FROM settlements s WHERE s.payment_id = p.payment_id) AS settlements,
@@ -395,13 +398,31 @@ LEFT JOIN action_handoffs h ON h.decision_id = d.decision_id
 WHERE p.order_ref LIKE CONCAT(@prefix, '%')
 ORDER BY p.order_ref, f.evaluation_id;
 
-SELECT ID, SUBSTRING_INDEX(EVENT_TYPE, '.', -1) AS event_type,
-       LISTENER_ID, STATUS, COMPLETION_ATTEMPTS,
-       JSON_VALUE(SERIALIZED_EVENT, '$.paymentId') AS payment_id,
-       JSON_VALUE(SERIALIZED_EVENT, '$.caseId') AS case_id,
-       JSON_VALUE(SERIALIZED_EVENT, '$.handoffId') AS handoff_id
-FROM EVENT_PUBLICATION
-WHERE COMPLETION_DATE IS NULL ORDER BY PUBLICATION_DATE;
+WITH run_targets AS (
+    SELECT p.payment_id, cp.case_id, h.handoff_id, p.created_at
+    FROM payments p
+    LEFT JOIN case_payments cp ON cp.payment_id = p.payment_id
+    LEFT JOIN payment_decisions d ON d.case_payment_id = cp.case_payment_id
+    LEFT JOIN action_handoffs h ON h.decision_id = d.decision_id
+    WHERE p.order_ref LIKE CONCAT(@prefix, '%')
+), pending_events AS (
+    SELECT ID, SUBSTRING_INDEX(EVENT_TYPE, '.', -1) AS event_type,
+           LISTENER_ID, STATUS, COMPLETION_ATTEMPTS, PUBLICATION_DATE,
+           JSON_VALUE(SERIALIZED_EVENT, '$.paymentId') AS payment_id,
+           JSON_VALUE(SERIALIZED_EVENT, '$.caseId') AS case_id,
+           JSON_VALUE(SERIALIZED_EVENT, '$.handoffId') AS handoff_id
+    FROM EVENT_PUBLICATION
+    WHERE COMPLETION_DATE IS NULL
+)
+SELECT e.ID, e.event_type, e.LISTENER_ID, e.STATUS, e.COMPLETION_ATTEMPTS,
+       e.payment_id, e.case_id, e.handoff_id
+FROM pending_events e
+WHERE EXISTS (
+    SELECT 1 FROM run_targets t
+    WHERE e.PUBLICATION_DATE >= t.created_at
+      AND (t.payment_id = e.payment_id OR t.case_id = e.case_id OR t.handoff_id = e.handoff_id)
+)
+ORDER BY e.PUBLICATION_DATE;
 
 SELECT pr.processing_stage, COUNT(*) AS pending_without_authorization
 FROM payments p LEFT JOIN payment_requests pr ON pr.payment_id = p.payment_id

@@ -26,6 +26,7 @@ RECEIVER = "http://127.0.0.1:18083"
 PAYMENTS = "/api/payments"
 MERCHANT = "CAKESHOP"
 REQUEST_TIMEOUT = 40
+RESULT_TIMEOUT = 20
 
 
 def check(condition, message):
@@ -37,18 +38,18 @@ def encode(data):
     return json.dumps(data, separators=(",", ":")).encode()
 
 
-def signed(method, target, data=b"", attempt=""):
+def signed(method, target, data=b"", attempt="", *, timeout=REQUEST_TIMEOUT):
     key = base64.b64decode(os.environ["DONWORRY_MERCHANT_HMAC_CAKESHOP"], validate=True)
     check(len(key) >= 32, "시험 가맹점 키가 32바이트 미만입니다.")
-    return send(ORIGIN, MERCHANT, key, method, target, data, attempt, timeout=REQUEST_TIMEOUT)
+    return send(ORIGIN, MERCHANT, key, method, target, data, attempt, timeout=timeout)
 
 
-def checkout_request(target, body=None):
+def checkout_request(target, body=None, *, timeout=REQUEST_TIMEOUT):
     request = Request(ORIGIN + target, data=encode(body) if body is not None else None)
     if body is not None:
         request.add_header("Content-Type", "application/json")
     try:
-        response = build_opener(NoRedirect()).open(request, timeout=REQUEST_TIMEOUT)
+        response = build_opener(NoRedirect()).open(request, timeout=timeout)
     except HTTPError as error:
         response = error
     with response:
@@ -103,14 +104,27 @@ def check_duplicate_responses(responses, accepted_statuses):
         )
 
 
-def wait_for_payment(payment_id, expected):
-    deadline = time.monotonic() + 20
-    while time.monotonic() < deadline:
-        status, response = signed("GET", f"{PAYMENTS}/{payment_id}")
-        if status == 200 and response.get("paymentStatus") == expected:
+def wait_for_payment_result(read, expected, description):
+    deadline = time.monotonic() + RESULT_TIMEOUT
+    while (remaining := deadline - time.monotonic()) > 0:
+        status, response = read(remaining)
+        check(status == 200, f"{description} 조회 실패 HTTP {status} {response.get('code') or '(코드 없음)'}")
+        current = response.get("paymentStatus")
+        if current == expected:
+            if expected == "CAPTURED":
+                check(response.get("authorized") is True, f"{description} 매입 결과에 승인 여부가 빠졌습니다.")
             return
-        time.sleep(0.25)
-    raise RuntimeError(f"결제 {payment_id}: {expected} 상태 대기 시간 초과")
+        check(current == "PENDING", f"{description}의 예상 상태는 {expected}, 조회 상태는 {current}입니다.")
+        time.sleep(max(0, min(0.25, deadline - time.monotonic())))
+    raise RuntimeError(f"{description}의 {expected} 상태 대기 시간 초과")
+
+
+def wait_for_payment(payment_id, expected):
+    wait_for_payment_result(
+        lambda remaining: signed("GET", f"{PAYMENTS}/{payment_id}", timeout=remaining),
+        expected,
+        f"결제 {payment_id}",
+    )
 
 
 def signed_duplicates(run):
@@ -194,21 +208,19 @@ def checkout_duplicates(run):
         status == 200 and repeated.get("paymentStatus") in ("PENDING", "CAPTURED"),
         f"결제창 재제출 실패 HTTP {status} {repeated.get('code') or repeated.get('paymentStatus')}",
     )
-    deadline = time.monotonic() + 20
-    while time.monotonic() < deadline:
-        status, result = checkout_request(target + "/result")
-        if status == 200 and result.get("paymentStatus") == "CAPTURED" and result.get("authorized") is True:
-            status, opened = checkout_request(target)
-            check(status == 200 and opened.get("orderRef") == order, f"결제창 새로고침 실패 HTTP {status}")
-            status, repeated = checkout_request(target + "/payments", body)
-            check(
-                status == 200 and repeated.get("paymentStatus") == "CAPTURED" and repeated.get("authorized") is True,
-                f"매입 후 결제창 재제출 실패 HTTP {status} {repeated.get('code') or repeated.get('paymentStatus')}",
-            )
-            print(f"결제창 대조 대상 {order}")
-            return
-        time.sleep(0.25)
-    raise RuntimeError("결제창 매입 대기 시간 초과")
+    wait_for_payment_result(
+        lambda remaining: checkout_request(target + "/result", timeout=remaining),
+        "CAPTURED",
+        f"결제창 주문 {order}",
+    )
+    status, opened = checkout_request(target)
+    check(status == 200 and opened.get("orderRef") == order, f"결제창 새로고침 실패 HTTP {status}")
+    status, repeated = checkout_request(target + "/payments", body)
+    check(
+        status == 200 and repeated.get("paymentStatus") == "CAPTURED" and repeated.get("authorized") is True,
+        f"매입 후 결제창 재제출 실패 HTTP {status} {repeated.get('code') or repeated.get('paymentStatus')}",
+    )
+    print(f"결제창 대조 대상 {order}")
 
 
 def staff():

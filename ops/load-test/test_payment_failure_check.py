@@ -85,3 +85,42 @@ class InterruptedPaymentChecks(unittest.TestCase):
             ):
                 driver.retry_interrupted(request_file, 1)
             signed.assert_called_once_with("GET", "/api/payments/1")
+
+
+class PaymentResultPollingChecks(unittest.TestCase):
+    def test_signed_lookup_reports_http_error_before_later_success(self):
+        with (
+            patch.object(driver, "signed", side_effect=[
+                (500, {"code": "PAYMENT_INTERNAL_ERROR"}),
+                (200, {"paymentStatus": "CAPTURED", "authorized": True}),
+            ]) as signed,
+            patch.object(driver.time, "sleep"),
+            self.assertRaisesRegex(RuntimeError, "HTTP 500 PAYMENT_INTERNAL_ERROR"),
+        ):
+            driver.wait_for_payment(1, "CAPTURED")
+        self.assertEqual(signed.call_count, 1)
+
+    def test_checkout_lookup_reports_http_error_before_later_success(self):
+        captured = (200, {"paymentStatus": "CAPTURED", "authorized": True})
+        with (
+            patch.object(driver, "create_session", return_value="/api/checkout/test"),
+            patch.object(driver, "concurrent", return_value=[captured]),
+            patch.object(driver, "checkout_request", side_effect=[
+                (200, {}), captured, (500, {"code": "PAYMENT_INTERNAL_ERROR"}),
+                captured, (200, {"orderRef": "example-checkout"}), captured,
+            ]) as checkout,
+            patch.object(driver.time, "sleep"),
+            self.assertRaisesRegex(RuntimeError, "HTTP 500 PAYMENT_INTERNAL_ERROR"),
+        ):
+            driver.checkout_duplicates("example")
+        self.assertEqual(checkout.call_count, 3)
+
+    def test_signed_lookup_uses_remaining_time_for_each_request(self):
+        with (
+            patch.object(driver.time, "monotonic", side_effect=[0, 19.5]),
+            patch.object(
+                driver, "signed", return_value=(200, {"paymentStatus": "CAPTURED", "authorized": True})
+            ) as signed,
+        ):
+            driver.wait_for_payment(1, "CAPTURED")
+        signed.assert_called_once_with("GET", "/api/payments/1", timeout=0.5)
