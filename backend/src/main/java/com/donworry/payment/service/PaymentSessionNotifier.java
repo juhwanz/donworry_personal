@@ -5,6 +5,8 @@ import com.donworry.payment.dto.MerchantPaymentResponse;
 import com.donworry.payment.dto.PaymentWebhookPayload;
 import com.donworry.payment.entity.PaymentSession;
 import com.donworry.payment.repository.PaymentSessionRepository;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PreDestroy;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -53,6 +55,7 @@ public class PaymentSessionNotifier {
     private final JsonMapper json;
     private final RestClient rest;
     private final ExecutorService senders;
+    private final Counter abandonedNotifications;
     // 전송 중인 세션 — 응답이 늦어 다음 주기가 와도 같은 세션을 또 보내지 않는다(앱 인스턴스 하나 기준)
     private final Set<Long> inFlight = ConcurrentHashMap.newKeySet();
 
@@ -62,13 +65,17 @@ public class PaymentSessionNotifier {
             MerchantWebhookSigner signer,
             PaymentWebhookTargetPolicy targets,
             JsonMapper json,
-            PlatformTransactionManager transactionManager) {
+            PlatformTransactionManager transactionManager,
+            MeterRegistry registry) {
         this.sessions = sessions;
         this.query = query;
         this.signer = signer;
         this.targets = targets;
         this.json = json;
         this.transactions = new TransactionTemplate(transactionManager);
+        this.abandonedNotifications = Counter.builder("donworry.payment.webhook.abandoned")
+                .description("Payment status notifications that reached the retry limit")
+                .register(registry);
         // 리다이렉트를 따라가지 않는다 — 가맹점 주소가 다른 곳(내부 주소 등)으로 넘기지 못하게
         HttpClient http = HttpClient.newBuilder()
                 .version(HttpClient.Version.HTTP_1_1)
@@ -135,21 +142,26 @@ public class PaymentSessionNotifier {
         String eventId =
                 PaymentWebhookPayload.eventId(payment.paymentId(), payment.paymentStatus(), payment.authorized());
         boolean delivered = deliver(session, payment, eventId);
-        transactions.executeWithoutResult(status -> sessions.findByIdForUpdate(sessionId)
-                .ifPresent(locked -> {
+        Boolean abandoned = transactions.execute(status -> sessions.findByIdForUpdate(sessionId)
+                .map(locked -> {
                     // 보낸 값(보내기 직전 조회한 상태)을 기록한다. 그사이 상태가 또 바뀌었으면 다음 실행에서 다시 예약된다
                     String sentStatus = payment.paymentStatus().name();
-                    if (delivered) locked.notified(sentStatus, payment.authorized());
-                    else if (locked.notifyFailed(eventId, sentStatus, payment.authorized(), Instant.now())) {
-                        // 한도(약 24시간)에 닿아 이 상태는 더 보내지 않는다 — 가맹점 조회 배치가 맞춘다 (#455)
-                        log.warn(
-                                "결제 웹훅 재전송 중단 sessionId={} paymentId={} status={} attempts={}",
-                                sessionId,
-                                payment.paymentId(),
-                                sentStatus,
-                                locked.getNotifyAttempts());
+                    if (!delivered) {
+                        return locked.notifyFailed(eventId, sentStatus, payment.authorized(), Instant.now());
                     }
-                }));
+                    locked.notified(sentStatus, payment.authorized());
+                    return false;
+                })
+                .orElse(false));
+        if (Boolean.TRUE.equals(abandoned)) {
+            abandonedNotifications.increment();
+            log.warn(
+                    "결제 웹훅 재전송 중단 sessionId={} paymentId={} status={} attempts={}",
+                    sessionId,
+                    payment.paymentId(),
+                    payment.paymentStatus(),
+                    PaymentSession.NOTIFY_MAX_ATTEMPTS);
+        }
     }
 
     // 2xx 응답만 전달 성공이다. 3xx(리다이렉트를 따르지 않음) · 4xx · 5xx · 시간 초과 · 연결 실패는 다시 보낸다
