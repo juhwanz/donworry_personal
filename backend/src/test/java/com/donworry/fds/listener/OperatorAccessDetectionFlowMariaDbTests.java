@@ -5,6 +5,7 @@ import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 
+import com.donworry.DuplicateDeliveryTest;
 import com.donworry.HttpCsrfTestSupport;
 import com.donworry.MariaDbTestContainerConfig;
 import com.donworry.fds.service.OperatorAccessDetectionService;
@@ -39,6 +40,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -78,6 +80,9 @@ class OperatorAccessDetectionFlowMariaDbTests {
 
     @Autowired
     OperatorAccessDeniedListener listener;
+
+    @Autowired
+    ApplicationEventPublisher events;
 
     @MockitoSpyBean
     OperatorAccessDetectionService detectionService;
@@ -258,6 +263,21 @@ class OperatorAccessDetectionFlowMariaDbTests {
 
         assertThat(outerTransactions).isNotEmpty().containsOnly(false);
         assertThat(publications(owner)).isPositive();
+    }
+
+    // 같은 거절 기록을 다시 전달해도 집계 건수가 늘어나지 않는다
+    @Test
+    @DuplicateDeliveryTest(listener = OperatorAccessDeniedListener.class, event = OperatorAccessDenied.class)
+    void receive_whenDeliveredTwice_countsDenialOnce() {
+        var owner = operator();
+        var denied = event(owner, merchantIds.getLast(), Instant.now());
+        var transaction = new TransactionTemplate(transactionManager);
+        transaction.executeWithoutResult(status -> events.publishEvent(denied));
+        await().atMost(WAIT).until(() -> publications(owner) == 1 && incompletePublications(owner) == 0);
+        transaction.executeWithoutResult(status -> events.publishEvent(denied));
+        await().atMost(WAIT).until(() -> publications(owner) == 2 && incompletePublications(owner) == 0);
+
+        assertThat(events(owner)).isEqualTo(1);
     }
 
     private void callAndAwait(HttpClient client, Account owner, String path, int count, int alreadyStored)

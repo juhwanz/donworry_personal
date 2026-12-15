@@ -2,7 +2,9 @@ package com.donworry.settlement.listener;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.Mockito.doAnswer;
 
+import com.donworry.DuplicateDeliveryTest;
 import com.donworry.MariaDbTestContainerConfig;
 import com.donworry.settlement.api.CaptureCompleted;
 import com.donworry.settlement.api.CaptureRequested;
@@ -10,8 +12,11 @@ import com.donworry.settlement.entity.CaptureStatus;
 import com.donworry.settlement.entity.SettlementStatus;
 import com.donworry.settlement.repository.CaptureRepository;
 import com.donworry.settlement.repository.SettlementRepository;
+import com.donworry.settlement.service.CaptureService;
 import java.time.Duration;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -22,6 +27,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.modulith.events.ApplicationModuleListener;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -51,8 +57,12 @@ class CaptureRequestedIntegrationTests {
     @Autowired
     CompletionProbe completions;
 
+    @MockitoSpyBean
+    CaptureService captureService;
+
     // 발행 측 커밋 전에 매입하지 않고 커밋 후 중복 이벤트도 한 번만 반영한다
     @Test
+    @DuplicateDeliveryTest(listener = CaptureRequestedListener.class, event = CaptureRequested.class)
     void publish_whenCommittedTwice_createsOneCaptureAndSettlement() {
         var event = request(91001L);
         var transaction = new TransactionTemplate(transactionManager);
@@ -60,6 +70,7 @@ class CaptureRequestedIntegrationTests {
             events.publishEvent(event);
             assertThat(captures.findByPaymentId(event.paymentId())).isEmpty();
         });
+        await().atMost(Duration.ofSeconds(10)).until(() -> completedRequests(event.paymentId()) == 1);
         // 재전송은 같은 메모리 객체를 재사용하지 않고 동일 내용의 별도 이벤트로 수신한다.
         transaction.executeWithoutResult(status -> events.publishEvent(request(event.paymentId())));
 
@@ -84,12 +95,41 @@ class CaptureRequestedIntegrationTests {
                     .isEqualTo(1);
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM settlements WHERE payment_id = ?", Long.class, 91001L))
                     .isEqualTo(1);
-            assertThat(jdbc.queryForObject("""
-                    SELECT COUNT(*) FROM EVENT_PUBLICATION
-                    WHERE EVENT_TYPE = ? AND COMPLETION_DATE IS NOT NULL
-                    """, Long.class, CaptureRequested.class.getName()))
-                    .isGreaterThanOrEqualTo(2);
+            assertThat(completedRequests(event.paymentId())).isEqualTo(2);
         });
+    }
+
+    // 같은 매입 요청을 두 처리 스레드가 함께 받아도 매입·정산·완료 통지는 한 번만 생긴다
+    @Test
+    void publish_whenDeliveredConcurrently_createsOneCaptureAndSettlement() {
+        var event = request(91003L);
+        var barrier = new CyclicBarrier(2);
+        doAnswer(call -> {
+                    barrier.await(10, TimeUnit.SECONDS);
+                    return call.callRealMethod();
+                })
+                .when(captureService)
+                .processCapture(event.paymentId(), event.merchantId(), event.orderId(), event.amount());
+
+        var transaction = new TransactionTemplate(transactionManager);
+        transaction.executeWithoutResult(status -> events.publishEvent(event));
+        transaction.executeWithoutResult(status -> events.publishEvent(request(event.paymentId())));
+
+        await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> {
+            assertThat(completedRequests(event.paymentId())).isEqualTo(2);
+            assertThat(captures.findByPaymentId(event.paymentId())).isPresent();
+            assertThat(settlements.findByPaymentId(event.paymentId())).isPresent();
+            assertThat(completions.received())
+                    .filteredOn(e -> e.paymentId().equals(event.paymentId()))
+                    .hasSize(1);
+        });
+    }
+
+    private long completedRequests(Long paymentId) {
+        return jdbc.queryForObject("""
+                SELECT COUNT(*) FROM EVENT_PUBLICATION WHERE EVENT_TYPE = ?
+                  AND JSON_VALUE(SERIALIZED_EVENT, '$.paymentId') = ? AND COMPLETION_DATE IS NOT NULL
+                """, Long.class, CaptureRequested.class.getName(), paymentId);
     }
 
     // 발행 측이 롤백하면 매입과 이벤트 발행 기록을 남기지 않는다

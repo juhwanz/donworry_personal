@@ -7,6 +7,7 @@ import static org.mockito.Mockito.*;
 import com.donworry.MariaDbTestContainerConfig;
 import com.donworry.settlement.api.PaymentRefundSucceeded;
 import com.donworry.settlement.entity.*;
+import com.donworry.settlement.listener.PaymentRefundSucceededListener;
 import com.donworry.settlement.repository.*;
 import java.time.*;
 import java.time.temporal.ChronoUnit;
@@ -218,7 +219,7 @@ class RefundAdjustmentMariaDbTests {
     }
 
     @Test
-    void record_whenConcurrent_returnsSameReceiptAfterRowLock() throws Exception {
+    void receive_whenConcurrent_storesOneReceiptAfterRowLock() throws Exception {
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         doAnswer(call -> {
@@ -229,13 +230,14 @@ class RefundAdjustmentMariaDbTests {
                 })
                 .when(captures)
                 .findById(source.getCaptureId());
+        var listener = new PaymentRefundSucceededListener(service);
         try (var pool = Executors.newFixedThreadPool(2)) {
-            var first = pool.submit(() -> service.record(event));
+            var first = pool.submit(() -> listener.on(event));
             assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
             var secondStarted = new CountDownLatch(1);
             var second = pool.submit(() -> {
                 secondStarted.countDown();
-                return service.record(event);
+                listener.on(event);
             });
             assertThat(secondStarted.await(10, TimeUnit.SECONDS)).isTrue();
             try {
@@ -243,8 +245,8 @@ class RefundAdjustmentMariaDbTests {
             } finally {
                 release.countDown();
             }
-            assertThat(first.get(20, TimeUnit.SECONDS).getAdjustmentId())
-                    .isEqualTo(second.get(20, TimeUnit.SECONDS).getAdjustmentId());
+            first.get(20, TimeUnit.SECONDS);
+            second.get(20, TimeUnit.SECONDS);
         } finally {
             release.countDown();
         }

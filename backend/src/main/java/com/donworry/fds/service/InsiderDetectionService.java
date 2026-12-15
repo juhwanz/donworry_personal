@@ -27,6 +27,7 @@ import com.donworry.identity.api.StaffLoginReader;
 import com.donworry.identity.api.StaffLoginUnderAttack;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -297,7 +298,9 @@ public class InsiderDetectionService {
         // 탈취 의심은 내보내기를 기다리지 않고 바로 정지 · 세션 끊기 (#790, 2차 인증 전까지) — 직원 잠금을 잡은 채로 한다(raiseExportBlock과 같은 순서)
         // 정지는 P1이 따로 커밋한다. 실패해도 경보는 남긴다 — 높음 경보라 내보내기는 문지기가 막는다
         try {
-            locker.lockBySystem(staffId, StaffLockReason.LOGIN_TAKEOVER_SUSPECTED, alertId);
+            if (!locker.isLocked(staffId)) {
+                locker.lockBySystem(staffId, StaffLockReason.LOGIN_TAKEOVER_SUSPECTED, alertId);
+            }
         } catch (RuntimeException e) {
             log.error("INS-10 계정 정지 실패 — 경보는 열림 staffId={} alertId={}", staffId, alertId, e);
         }
@@ -497,16 +500,24 @@ public class InsiderDetectionService {
         var existing = alerts.findByStaffIdAndRuleCodeAndStatus(staffId, rule, InsiderAlertStatus.OPEN);
         InsiderAlert alert;
         boolean publish;
+        Set<Long> known;
         if (existing.isPresent()) {
             alert = existing.get();
+            known = eventIds.isEmpty() ? new HashSet<>() : new HashSet<>(evidence.findAccessEventIds(alert.getId()));
+            if (!severity.isHigherThan(alert.getSeverity())
+                    && !lastAt.truncatedTo(ChronoUnit.MICROS).isAfter(alert.getLastEventAt())
+                    && known.containsAll(eventIds)) {
+                return alert;
+            }
             publish = alert.refresh(severity, summary, lastAt, now)
                     && alert.getSeverity().isRaisedToOthers();
         } else {
             alert = alerts.save(InsiderAlert.open(staffId, rule, severity, summary, firstAt, lastAt, now));
+            known = new HashSet<>();
             publish = severity.isRaisedToOthers();
             log.info("내부자 경보 열림 alertId={} staffId={} rule={} severity={}", alert.getId(), staffId, rule, severity);
         }
-        addEvidence(alert.getId(), eventIds, now);
+        addEvidence(alert.getId(), eventIds, known, now);
         if (publish) {
             publisher.publishEvent(InsiderAlertRaised.builder()
                     .alertId(alert.getId())
@@ -521,8 +532,7 @@ public class InsiderDetectionService {
     }
 
     // 이미 있는 근거는 다시 넣지 않는다 — 같은 기록이 다시 와도 한 줄 (DB UNIQUE가 마지막 방어)
-    private void addEvidence(Long alertId, List<Long> eventIds, Instant now) {
-        Set<Long> known = new HashSet<>(evidence.findAccessEventIds(alertId));
+    private void addEvidence(Long alertId, List<Long> eventIds, Set<Long> known, Instant now) {
         for (Long eventId : eventIds) {
             if (known.add(eventId)) evidence.save(InsiderAlertEvidence.of(alertId, eventId, now));
         }

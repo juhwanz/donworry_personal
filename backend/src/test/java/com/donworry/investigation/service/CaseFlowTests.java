@@ -1,6 +1,7 @@
 package com.donworry.investigation.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.BDDMockito.given;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -8,6 +9,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.donworry.DuplicateDeliveryTest;
 import com.donworry.MariaDbTestContainerConfig;
 import com.donworry.SessionUserTestSupport;
 import com.donworry.identity.api.CurrentStaff;
@@ -19,8 +21,10 @@ import com.donworry.investigation.entity.CasePayment;
 import com.donworry.investigation.entity.CaseType;
 import com.donworry.investigation.entity.Decision;
 import com.donworry.investigation.entity.SecurityCase;
+import com.donworry.investigation.listener.PaymentHeldListener;
 import com.donworry.investigation.repository.CasePaymentRepository;
 import com.donworry.investigation.repository.SecurityCaseRepository;
+import com.donworry.payment.api.PaymentHeld;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -44,13 +48,16 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
 // HELD 결제 → Case 생성 · 병합 → 보고서(P4 고정 결과) → 판정 → 금융 처리 대기 → 다시 확인 → Case CLOSED 를 HTTP로 확인한다
@@ -70,6 +77,15 @@ class CaseFlowTests {
 
     @Autowired
     JsonMapper mapper;
+
+    @Autowired
+    ApplicationEventPublisher events;
+
+    @Autowired
+    JdbcTemplate jdbc;
+
+    @Autowired
+    TransactionTemplate transactions;
 
     @Autowired
     CaseIntakeService caseIntakeService;
@@ -269,16 +285,42 @@ class CaseFlowTests {
 
     // 같은 결제가 두 번 와도 Case 연결은 한 번만 한다
     @Test
+    @DuplicateDeliveryTest(listener = PaymentHeldListener.class, event = PaymentHeld.class)
     void receive_samePaymentTwice_linksOnce() {
-        HeldPayment heldPayment =
-                new HeldPayment(System.nanoTime(), 1L, customer(), 100_000L, "AUTH", null, Instant.now());
+        var event = new PaymentHeld(System.nanoTime(), 1L, customer(), 100_000L, "AUTH", 1L, Instant.now());
+        transactions.executeWithoutResult(status -> events.publishEvent(event));
+        var link = await().until(() -> casePaymentRepository.findByPaymentId(event.paymentId()), Optional::isPresent)
+                .orElseThrow();
 
-        Long firstCaseId = caseIntakeService.receive(heldPayment);
-        Long secondCaseId = caseIntakeService.receive(heldPayment);
-
-        assertThat(secondCaseId).isEqualTo(firstCaseId);
-        assertThat(casePaymentRepository.findBySecurityCaseIdOrderByLinkedAtAsc(firstCaseId))
+        transactions.executeWithoutResult(status -> events.publishEvent(event));
+        await().untilAsserted(() -> assertThat(
+                        jdbc.queryForObject("""
+                SELECT COUNT(*) FROM EVENT_PUBLICATION WHERE EVENT_TYPE = ?
+                  AND JSON_VALUE(SERIALIZED_EVENT, '$.paymentId') = ? AND COMPLETION_DATE IS NOT NULL
+                """, Long.class, PaymentHeld.class.getName(), event.paymentId()))
+                .isEqualTo(2));
+        assertThat(casePaymentRepository.findBySecurityCaseIdOrderByLinkedAtAsc(
+                        link.getSecurityCase().getId()))
                 .hasSize(1);
+    }
+
+    // 같은 증거 버전으로 두 발행을 처리해도 보고서가 한 판만 생긴다
+    @Test
+    @DuplicateDeliveryTest(
+            listener = InvestigationAfterCommitListener.class,
+            event = InvestigationEvents.CaseEvidenceChanged.class)
+    void evidenceChanged_whenDeliveredTwice_createsOneReport() {
+        var securityCase =
+                securityCaseRepository.save(SecurityCase.open(1L, customer(), CaseType.PAYMENT_FRAUD, Instant.now()));
+        var event =
+                new InvestigationEvents.CaseEvidenceChanged(securityCase.getId(), securityCase.getEvidenceVersion());
+        transactions.executeWithoutResult(status -> events.publishEvent(event));
+        transactions.executeWithoutResult(status -> events.publishEvent(event));
+
+        assertThat(reportGateway.findByCase(securityCase.getId()))
+                .singleElement()
+                .extracting(ReportGateway.ReportSnapshot::evidenceVersion)
+                .isEqualTo(securityCase.getEvidenceVersion());
     }
 
     // 모든 결제를 판정하면 먼저 금융 처리 대기가 되고, 다시 확인으로 실제 완료가 확인되면 Case가 종료된다 (#212)

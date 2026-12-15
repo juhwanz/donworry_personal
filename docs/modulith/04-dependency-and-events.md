@@ -106,6 +106,28 @@ CaptureRequested(paymentId=101) 도착 → captures에 저장
 CaptureRequested(paymentId=101) 또 도착 → 이미 있음 → 저장하지 않고 넘어감
 ```
 
+### 중복 수신 검증 (개인 저장소 #23)
+
+| 수신 메서드 | 중복될 수 있는 결과 | 한 번만 반영하는 근거 |
+| --- | --- | --- |
+| `CaptureRequestedListener.on` | 매입, 정산 예정금, 매입 완료 통지 | `paymentId` 유일 제약과 매입·정산의 단일 트랜잭션으로 막는다. 유일 제약 충돌 시 먼저 커밋된 매입을 읽는다 |
+| `CaptureCompletedListener.on` | 결제 상태 전이, 직원 조치 완료 통지 | 결제 행을 잠근 뒤 결제·조치 상태를 확인한다. 완료된 조치는 저장된 결과와 대조한다 |
+| `PaymentRefundSucceededListener.on` | 환불 조정, 정산 제외 또는 차감 | 가맹점 정산 경계에서 직렬화하고 `cancellationId`로 저장된 조정을 확인한다 |
+| `PaymentHeldListener.on` | 사건과 결제 연결, 증거 버전 증가 | 결제 ID로 기존 연결을 확인하며 DB 유일 제약이 동시 연결을 막는다 |
+| `InvestigationAfterCommitListener.on(CaseEvidenceChanged)` | 보고서 생성과 AI 요청, 사건 상태 이력 | 현재 증거 버전의 보고서가 있으면 새 요청을 만들지 않는다. 상태 재계산은 전이가 있을 때만 이력을 남긴다 |
+| `InvestigationAfterCommitListener.reflectCustomerVoid` | 고객 취소·사건 종료 이력 | 사건 행을 잠근 뒤 반영된 결제를 건너뛴다 |
+| `InvestigationAfterCommitListener.on(HandoffRequested)` | 직원 금융 조치 요청, 매입 또는 취소, 인계 이력 | 완료된 인계는 요청을 건너뛴다. 대기 중인 인계의 요청이 겹치면 P5에 같은 멱등키를 보내고, P5는 저장된 조치를 재사용한다 |
+| `PaymentActionResultListener.on` | 인계 완료·실패와 사건 상태 이력 | 멱등키로 인계 행을 잠그고 기존 결과와 대조한다. 실제 완료 시각 보완도 이력에서 한 번만 기록한다 |
+| `PaymentCustomerVoidListener.on` | 고객 취소·사건 종료 이력 | 사건 행을 잠그고 P5 원본 및 이미 반영된 `cancellationId`를 확인한다 |
+| `FdsEvaluationFailureAnalyzedListener.on` | 분석 결과 재저장, 재평가 진행 상태 초기화 | 복구 행을 잠그고 같은 분석 결과면 진행 상태와 최초 요청 정보를 보존한다 |
+| `StaffAccessRecordedListener.on` | 경보·근거 추가, 이미 처리한 경보 갱신 | 직원별로 직렬화한다. 새 근거·이벤트 시각·등급 상승이 없으면 경보를 갱신하지 않는다 |
+| `StaffLoginUnderAttackListener.on` | 경보 갱신, 정지 기록·세션 만료 중복 | 경보에 남은 첫·마지막 로그인 시각과 마지막 판정 시각을 확인한다. 열린 경보의 예전 알림은 최신 요약을 덮지 않고 정지 중인 계정은 다시 정지하지 않는다 |
+| `OperatorAccessDeniedListener.on` | 거절 건수·탐지 근거 증가, 계정 정지 | 계정별로 수신을 직렬화하고 P1의 이벤트 ID로 기존 거절을 확인한다 |
+| `InsiderAlertRaisedListener.on` | 내부자 사건·경보 연결 또는 보고서 요청 | 경보 ID로 기존 연결을 찾는다. 같은 등급을 다시 받으면 사건을 갱신하지 않는다 |
+| `InsiderReportListener.on` | 내부자 해제 검토 보고서 버전 증가 | 사건별 잠금과 보고서 생성 계기 조회로 이미 기록된 판을 보존한다 |
+
+순차 중복 수신을 검증하는 JUnit 메서드에 `@DuplicateDeliveryTest`로 리스너 클래스와 이벤트 타입을 적습니다. 메서드 이름이 `on`이 아니면 `method`도 적습니다. `./gradlew check`의 `EventListenerCoverageTests`가 운영 코드의 트랜잭션 이벤트 수신 메서드를 찾아 등록과 대조합니다. 테스트 본문에서는 첫 처리를 마친 뒤 같은 이벤트를 다시 전달하고 업무 결과의 건수 또는 상태를 확인합니다. 금융 데이터는 `mariaDbTest`로 확인하며, 매입 요청·매입 완료·환불·직원 금융 조치 인계는 두 처리가 겹치는 경우도 검증합니다.
+
 ## 4. 리스너 — `@ApplicationModuleListener`
 
 받는 쪽은 Modulith가 제공하는 `@ApplicationModuleListener`를 붙입니다. 이 어노테이션 하나가 아래 세 가지를 합친 것입니다.

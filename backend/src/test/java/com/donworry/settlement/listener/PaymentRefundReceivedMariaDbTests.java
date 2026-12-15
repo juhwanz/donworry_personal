@@ -5,6 +5,7 @@ import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
+import com.donworry.DuplicateDeliveryTest;
 import com.donworry.MariaDbTestContainerConfig;
 import com.donworry.settlement.api.PaymentRefundSucceeded;
 import com.donworry.settlement.entity.Capture;
@@ -133,6 +134,7 @@ class PaymentRefundReceivedMariaDbTests {
 
     // 한 연결만 있어도 수신 트랜잭션과 완료 기록이 종료되고 재전달은 원장을 늘리지 않는다.
     @Test
+    @DuplicateDeliveryTest(listener = PaymentRefundSucceededListener.class, event = PaymentRefundSucceeded.class)
     void receive_whenCommittedAndDuplicated_recordsOnceAndCompletesBothPublications() {
         publish();
         delivered(1);

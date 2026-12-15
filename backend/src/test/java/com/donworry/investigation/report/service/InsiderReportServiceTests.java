@@ -11,6 +11,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.when;
 
+import com.donworry.DuplicateDeliveryTest;
 import com.donworry.fds.api.InsiderAlertEvidenceReader;
 import com.donworry.fds.api.InsiderAlertSeverity;
 import com.donworry.fds.api.InsiderRule;
@@ -185,12 +186,15 @@ class InsiderReportServiceTests {
 
     // 같은 알림이 다시 와도(재전달) 판은 하나다
     @Test
+    @DuplicateDeliveryTest(listener = InsiderReportListener.class, event = InsiderCaseChanged.class)
     void sameTriggerTwice_createsOneVersion() {
         givenAlerts(alert(500L, InsiderRule.INS_01));
         givenAccess();
 
-        service.generate(opened(500L));
-        service.generate(opened(500L));
+        var listener = new InsiderReportListener(service);
+        var event = opened(500L);
+        listener.on(event);
+        listener.on(event);
 
         assertThat(saved).hasSize(1);
         assertThat(saved.getFirst().getReportVersion()).isEqualTo(1);

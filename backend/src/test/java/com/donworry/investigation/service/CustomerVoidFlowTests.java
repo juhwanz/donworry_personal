@@ -11,6 +11,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.donworry.DuplicateDeliveryTest;
 import com.donworry.MariaDbTestContainerConfig;
 import com.donworry.SessionUserTestSupport;
 import com.donworry.identity.api.CurrentStaff;
@@ -19,8 +20,10 @@ import com.donworry.investigation.CaseAssigneeTestSupport;
 import com.donworry.investigation.dto.CaseDetailResponse;
 import com.donworry.investigation.dto.CaseDetailResponse.CasePaymentResponse;
 import com.donworry.investigation.dto.CaseDetailResponse.HistoryResponse;
+import com.donworry.investigation.listener.PaymentCustomerVoidListener;
 import com.donworry.investigation.repository.SecurityCaseRepository;
 import com.donworry.investigation.service.CustomerVoidReader.CustomerVoid;
+import com.donworry.payment.api.PaymentCustomerVoidSucceeded;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
@@ -33,6 +36,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.test.annotation.DirtiesContext;
@@ -41,6 +45,8 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
 // 고객 HELD 승인 취소를 Case에 반영하는 흐름 (#382, docs/payment/382-held-cancellation.md 13절)
@@ -53,6 +59,12 @@ import tools.jackson.databind.json.JsonMapper;
 @AutoConfigureMockMvc
 @Import({MariaDbTestContainerConfig.class, TestPaymentInfoStore.class, TestFinancialActionGateway.class})
 class CustomerVoidFlowTests {
+
+    @Autowired
+    ApplicationEventPublisher events;
+
+    @Autowired
+    PlatformTransactionManager transactionManager;
 
     static final long MERCHANT_ID = 1L;
 
@@ -99,12 +111,20 @@ class CustomerVoidFlowTests {
 
     // 결제가 하나뿐인 Case에서 고객이 취소하면 판정할 결제가 없어 Case가 닫힌다. 같은 이벤트가 다시 와도 한 번만 반영된다
     @Test
+    @DuplicateDeliveryTest(listener = PaymentCustomerVoidListener.class, event = PaymentCustomerVoidSucceeded.class)
     void apply_onlyPaymentCanceled_closesCaseOnce() {
         Held held = createHeld(customer(), 300_000L);
         CustomerVoid canceled = payments.markCustomerVoided(MERCHANT_ID, held.paymentId(), Instant.now());
 
-        customerVoidService.apply(canceled);
-        customerVoidService.apply(canceled);
+        var event = new PaymentCustomerVoidSucceeded(
+                canceled.cancellationId(),
+                canceled.paymentId(),
+                canceled.merchantId(),
+                canceled.amount(),
+                canceled.completedAt());
+        var listener = new PaymentCustomerVoidListener(customerVoidService);
+        listener.on(event);
+        listener.on(event);
 
         CaseDetailResponse detail = caseQueryService.detail(held.caseId());
         assertThat(detail.securityCase().status()).isEqualTo("CLOSED");
@@ -193,6 +213,29 @@ class CustomerVoidFlowTests {
         assertThat(caseQueryService.detail(caseId).history())
                 .filteredOn(history -> history.eventType().equals("PAYMENT_CANCELED_BY_CUSTOMER"))
                 .hasSize(1);
+    }
+
+    // 취소를 반영한 증거 변경 이벤트가 다시 와도 취소와 종료 이력은 한 번씩만 남는다
+    @Test
+    @DuplicateDeliveryTest(
+            listener = InvestigationAfterCommitListener.class,
+            event = InvestigationEvents.CaseEvidenceChanged.class,
+            method = "reflectCustomerVoid")
+    void evidenceChanged_whenDeliveredTwice_reflectsCustomerVoidOnce() {
+        Held held = createHeld(customer(), 300_000L);
+        payments.markCustomerVoided(MERCHANT_ID, held.paymentId(), Instant.now());
+        var event = new InvestigationEvents.CaseEvidenceChanged(
+                held.caseId(),
+                caseQueryService.detail(held.caseId()).securityCase().evidenceVersion());
+        var transaction = new TransactionTemplate(transactionManager);
+        transaction.executeWithoutResult(status -> events.publishEvent(event));
+        transaction.executeWithoutResult(status -> events.publishEvent(event));
+
+        var detail = caseQueryService.detail(held.caseId());
+        assertThat(detail.securityCase().status()).isEqualTo("CLOSED");
+        assertThat(detail.history())
+                .extracting(HistoryResponse::eventType)
+                .containsOnlyOnce("PAYMENT_CANCELED_BY_CUSTOMER", "CASE_CLOSED");
     }
 
     // 연결 직후 보고서 요청이 실패해도 고객 취소 확인은 따로 돌아 반영된다 (PR #436 리뷰)
