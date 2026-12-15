@@ -3,7 +3,7 @@ import encoding from "k6/encoding";
 import exec from "k6/execution";
 import http from "k6/http";
 import { sleep } from "k6";
-import { Counter } from "k6/metrics";
+import { Counter, Rate } from "k6/metrics";
 
 const origin = "http://127.0.0.1:18082";
 const receiver = "http://127.0.0.1:18083";
@@ -41,6 +41,7 @@ const key = loadTestKey();
 const started = new Counter("checkout_orders_started");
 const completed = new Counter("checkout_orders_captured");
 const incomplete = new Counter("checkout_orders_incomplete");
+const completionBalance = new Rate("checkout_order_completion_balance");
 const warmupSeconds = mode === "smoke" ? 2 : 15;
 const stageSeconds = mode === "smoke" ? 3 : 30;
 const stageNames = ["warmup", "rate_1", "rate_5", "rate_10"];
@@ -67,6 +68,8 @@ export const options = {
     rate_10: stage(10, stageSeconds, warmupSeconds + stageSeconds * 2),
   },
   thresholds: {
+    // 시작할 때 false, 매입을 확인할 때 true를 넣어 두 표본 수가 같은지 검사한다.
+    checkout_order_completion_balance: ["rate==0.5"],
     checkout_orders_incomplete: ["count==0"],
     dropped_iterations: ["count==0"],
     http_req_failed: ["rate==0"],
@@ -177,7 +180,9 @@ export default function () {
   const customerRef = (customerPrefix + BigInt(stage * 1000 + iteration + 1)).toString();
   const orderRef = `K6-CHECKOUT-${runId}-${scenario}-${iteration}`;
   started.add(1);
+  completionBalance.add(false);
   const captured = checkout(orderRef, customerRef);
+  if (captured) completionBalance.add(true);
   completed.add(captured ? 1 : 0);
   incomplete.add(captured ? 0 : 1);
   if (captured && mode === "one" && webhookMode !== "always-fail" && !verifyWebhook(orderRef)) {

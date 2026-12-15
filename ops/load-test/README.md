@@ -242,6 +242,8 @@ k6 run --out "json=/tmp/donworry-checkout/$DONWORRY_LOAD_TEST_RUN_ID.jsonl" \
 
 예열 15초 뒤 초당 1 → 5 → 10건을 각 30초간 시작한다. `smoke`는 예열 2초와 단계당 3초를 사용한다. 결과 조회 간격은 0.5초이고 최대 10초 동안 기다린다. 원시 결과에서 `scenario`별로 `checkout_orders_captured`와 `http_reqs`를 합산해 단계 길이로 각각 나눈다. 단계 끝에 시작한 주문이 종료 유예 시간에 완료되어도 시작한 단계에 집계한다. 지연·오류는 고정 경로 이름 `session_create`, `checkout_open`, `checkout_submit`, `checkout_result`로 구분한다. 테스트 수신기의 서명 조회와 돈워리의 웹훅 발송은 `/results`로 각각 대조한다. 다음 실행은 새 실행 ID를 사용한다.
 
+k6는 시작과 매입 확인에 표본을 하나씩 기록한다. 두 표본 수가 다르면 `checkout_order_completion_balance` 임계값이 실패한다. 단계별 미완료 건수는 `checkout_orders_started`에서 `checkout_orders_captured`를 뺀 값으로 계산한다. `checkout_orders_incomplete`에는 결제 함수가 실패를 반환한 주문만 포함되므로, 단계의 종료 유예 시간에 끊긴 주문은 시작·완료 건수 차이로 확인한다.
+
 계속 실패할 때의 중단은 기존 MariaDB 통합 테스트가 한도 직전의 세션으로 재현한다. 다음 예약 주기에 재전송하지 않는지, `donworry.payment.webhook.abandoned`가 한 번 증가하는지 확인한다.
 
 ```bash
