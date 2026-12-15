@@ -14,7 +14,7 @@ const mode = __ENV.DONWORRY_LOAD_TEST_MODE || "baseline";
 if ((__ENV.DONWORRY_LOAD_TEST_URL ?? origin) !== origin) {
   throw new Error("허용된 시험 주소는 http://127.0.0.1:18082입니다.");
 }
-if (!/^[a-f0-9]{32}$/.test(runId) || !["baseline", "smoke"].includes(mode)) {
+if (!/^[a-f0-9]{32}$/.test(runId) || !["baseline", "smoke", "restart"].includes(mode)) {
   throw new Error("실행 ID 또는 시나리오가 잘못됐습니다. run-payment-baseline.py로 실행하세요.");
 }
 
@@ -48,7 +48,9 @@ function stage(rate, seconds, offset) {
 }
 
 export const options = {
-  scenarios: {
+  scenarios: mode === "restart" ? {
+    restart: stage(100, 20, 0),
+  } : {
     warmup: stage(1, warmupSeconds, 0),
     rate_1: stage(1, stageSeconds, warmupSeconds),
     rate_5: stage(5, stageSeconds, warmupSeconds + stageSeconds),
@@ -72,10 +74,13 @@ export default function () {
   const scenario = exec.scenario.name;
   const iteration = exec.scenario.iterationInTest;
   const stageIndex = ["warmup", "rate_1", "rate_5", "rate_10"].indexOf(scenario);
+  const customerRef = scenario === "restart"
+    ? (BigInt("0x" + runId.slice(0, 12)) * 10000n + BigInt(iteration)).toString()
+    : String(1_000_000 + stageIndex * 100_000 + iteration);
   const now = Date.now();
   const body = JSON.stringify({
     orderRef: `K6-${runId}-${scenario}-${iteration}`,
-    customerRef: String(1_000_000 + stageIndex * 100_000 + iteration),
+    customerRef,
     amount: 1000,
     orderCreatedAt: new Date(now - 1000).toISOString(),
   });
