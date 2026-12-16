@@ -6,6 +6,7 @@ import com.donworry.fds.api.FdsEvaluationFailureAnalyzed;
 import com.donworry.settlement.api.PaymentRefundSucceeded;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import org.junit.jupiter.api.AfterEach;
@@ -16,6 +17,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.transaction.event.TransactionalEventListener;
@@ -83,6 +85,20 @@ class EventPublicationRedeliveryMariaDbTests {
                 .isEqualTo(1);
     }
 
+    @Test
+    void startup_retriesTransientFailureInSameStartup() throws InterruptedException {
+        var id = insert("PROCESSING", 1, false, TestEvent.class);
+        var key = inserted.get(id);
+        listener.failNextDelivery(key);
+        double sentBefore = count("submitted");
+
+        redelivery.recoverPreviousPublications();
+
+        assertThat(status(id)).isEqualTo("COMPLETED");
+        assertThat(listener.deliveries().get(key)).isEqualTo(2);
+        assertThat(count("submitted") - sentBefore).isEqualTo(2);
+    }
+
     private String insert(String status, Integer attempts, boolean live, Class<?> eventType) {
         var id = UUID.randomUUID().toString();
         var key = UUID.randomUUID().toString();
@@ -118,6 +134,7 @@ class EventPublicationRedeliveryMariaDbTests {
 
     static class TestListener {
         private final Map<String, Integer> deliveries = new ConcurrentHashMap<>();
+        private final Set<String> transientFailures = ConcurrentHashMap.newKeySet();
 
         public Map<String, Integer> deliveries() {
             return Map.copyOf(deliveries);
@@ -125,11 +142,19 @@ class EventPublicationRedeliveryMariaDbTests {
 
         public void clear() {
             deliveries.clear();
+            transientFailures.clear();
+        }
+
+        public void failNextDelivery(String key) {
+            transientFailures.add(key);
         }
 
         @TransactionalEventListener(id = "redelivery-test-listener")
         public void receive(TestEvent event) {
             deliveries.merge(event.key(), 1, Integer::sum);
+            if (transientFailures.remove(event.key())) {
+                throw new CannotAcquireLockException("test transient deadlock");
+            }
         }
     }
 

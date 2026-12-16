@@ -106,63 +106,79 @@ public class EventPublicationRedelivery implements SmartLifecycle {
                 """, Map.of("startedAt", Timestamp.from(startedAt)));
         log.info("이전 프로세스의 미완료 이벤트 복구 건수={}", recovered);
         long deadline = System.nanoTime() + STARTUP_WAIT.toNanos();
-        retry(general, startedAt, deadline);
-        retry(refund, startedAt, deadline);
-        retry(insiderReport, startedAt, deadline);
+        var firstPass = new RetryPass(startedAt, null, deadline);
+        var secondPass = new RetryPass(startedAt, startedAt, deadline);
+        for (var policy : List.of(general, refund, insiderReport)) retry(policy, firstPass);
+        // Retry transient conflicts after the first pass has given related listeners time to settle.
+        for (var policy : List.of(general, refund, insiderReport)) retry(policy, secondPass);
     }
 
     @Scheduled(
             initialDelayString = "${donworry.event-redelivery.delay:PT5M}",
             fixedDelayString = "${donworry.event-redelivery.delay:PT5M}")
     public synchronized void retryGeneral() throws InterruptedException {
-        retry(general, Instant.now(), 0);
+        retry(general, new RetryPass(Instant.now(), null, 0));
     }
 
     @Scheduled(
             initialDelayString = "${payment.refund-completion.redelivery-delay:PT5M}",
             fixedDelayString = "${payment.refund-completion.redelivery-delay:PT5M}")
     public synchronized void retryRefund() throws InterruptedException {
-        retry(refund, Instant.now(), 0);
+        retry(refund, new RetryPass(Instant.now(), null, 0));
     }
 
     @Scheduled(
             initialDelayString = "${donworry.insider-report.redelivery-delay:PT5M}",
             fixedDelayString = "${donworry.insider-report.redelivery-delay:PT5M}")
     public synchronized void retryInsiderReport() throws InterruptedException {
-        retry(insiderReport, Instant.now(), 0);
+        retry(insiderReport, new RetryPass(Instant.now(), null, 0));
     }
 
-    private void retry(Policy policy, Instant before, long startupDeadline) throws InterruptedException {
-        if (startupDeadline == 0 && !running) return;
+    private void retry(Policy policy, RetryPass pass) throws InterruptedException {
+        if (pass.deadline() == 0 && !running) return;
         if (policy == refund && !refundEnabled) return;
         collectOutcomes();
 
-        List<FailedPublication> failed = jdbc.query(
-                """
-                SELECT ID, EVENT_TYPE, COMPLETION_ATTEMPTS FROM EVENT_PUBLICATION
+        List<FailedPublication> failed =
+                jdbc.query("""
+                SELECT ID, EVENT_TYPE, COMPLETION_ATTEMPTS, LAST_RESUBMISSION_DATE FROM EVENT_PUBLICATION
                 WHERE STATUS = 'FAILED' AND COMPLETION_DATE IS NULL AND PUBLICATION_DATE < :before
                 ORDER BY PUBLICATION_DATE, ID
-                """,
-                Map.of("before", Timestamp.from(before)),
-                (row, index) -> new FailedPublication(row.getString(1), row.getString(2), row.getInt(3)));
+                """, Map.of("before", Timestamp.from(pass.publishedBefore())), (row, index) -> {
+                    var resubmitted = row.getTimestamp(4);
+                    return new FailedPublication(
+                            row.getString(1),
+                            row.getString(2),
+                            row.getInt(3),
+                            resubmitted == null ? null : resubmitted.toInstant());
+                });
         var matching = failed.stream()
                 .filter(row -> policyFor(row.eventType()) == policy)
                 .toList();
-        var eligible = matching.stream()
+        var withinLimit = matching.stream()
                 .filter(row -> row.attempts() < policy.maxAttempts)
                 .toList();
-        policy.recordExhausted(matching.size() - eligible.size());
+        policy.recordExhausted(matching.size() - withinLimit.size());
+        var eligible = pass.resubmittedAfter() == null
+                ? withinLimit
+                : withinLimit.stream()
+                        .filter(row -> row.resubmittedAt() != null
+                                && !row.resubmittedAt().isBefore(pass.resubmittedAfter()))
+                        .toList();
         int start = 0;
         while (start < eligible.size()) {
             int end = Math.min(start + BATCH_SIZE - inFlight.size(), eligible.size());
-            if (end == start) return;
+            if (end == start || pass.hasExpired()) {
+                log.warn("이벤트 재전송 잔여 정책={} 미요청={} 처리중={}", policy.name, eligible.size() - start, inFlight.size());
+                return;
+            }
             dispatch(policy, eligible.subList(start, end));
-            if (startupDeadline == 0) return;
-            while (!inFlight.isEmpty() && System.nanoTime() < startupDeadline) {
+            if (pass.deadline() == 0) return;
+            while (!inFlight.isEmpty() && !pass.hasExpired()) {
                 Thread.sleep(25);
                 collectOutcomes();
             }
-            if (System.nanoTime() >= startupDeadline) {
+            if (pass.hasExpired()) {
                 log.warn("기동 이벤트 복구 대기 시간 도달 정책={} 미요청={} 처리중={}", policy.name, eligible.size() - end, inFlight.size());
                 return;
             }
@@ -233,7 +249,13 @@ public class EventPublicationRedelivery implements SmartLifecycle {
         return Math.addExact(retries, 1);
     }
 
-    private record FailedPublication(String id, String eventType, int attempts) {}
+    private record RetryPass(Instant publishedBefore, Instant resubmittedAfter, long deadline) {
+        boolean hasExpired() {
+            return deadline != 0 && System.nanoTime() >= deadline;
+        }
+    }
+
+    private record FailedPublication(String id, String eventType, int attempts, Instant resubmittedAt) {}
 
     private record Outcome(String id, int attempts, boolean completed, String status) {
         boolean settled() {
