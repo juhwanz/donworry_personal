@@ -6,10 +6,12 @@ import com.donworry.fds.api.InsiderRule;
 import com.donworry.fds.api.StaffCaseScope;
 import com.donworry.fds.api.StaffCaseScopeReader;
 import com.donworry.fds.entity.FdsRulePolicy;
+import com.donworry.fds.entity.InsiderAccessEventReceipt;
 import com.donworry.fds.entity.InsiderAlert;
 import com.donworry.fds.entity.InsiderAlertEvidence;
 import com.donworry.fds.entity.InsiderAlertStatus;
 import com.donworry.fds.repository.FdsRulePolicyRepository;
+import com.donworry.fds.repository.InsiderAccessEventReceiptRepository;
 import com.donworry.fds.repository.InsiderAlertEvidenceRepository;
 import com.donworry.fds.repository.InsiderAlertRepository;
 import com.donworry.identity.api.LoginAttackCriteria;
@@ -27,6 +29,7 @@ import com.donworry.identity.api.StaffLoginReader;
 import com.donworry.identity.api.StaffLoginUnderAttack;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -79,6 +82,7 @@ public class InsiderDetectionService {
     private final StaffAccountLocker locker;
     private final FdsRulePolicyRepository rulePolicies;
     private final LoginTrafficReader traffic;
+    private final InsiderAccessEventReceiptRepository accessReceipts;
 
     @Transactional
     public void detect(StaffAccessRecorded event) {
@@ -91,6 +95,7 @@ public class InsiderDetectionService {
 
         Long staffId = event.staffId();
         alerts.lockDetectionState(staffId);
+        if (accessReceipts.existsByAccessEventId(event.eventId())) return;
 
         RuleSwitches switches = ruleSwitches();
         Instant at = event.occurredAt();
@@ -110,6 +115,7 @@ public class InsiderDetectionService {
             if (ins09) checkIns09(staffId, at, scope, switches.since(InsiderRule.INS_09));
         }
         if (switches.counts(InsiderRule.INS_06, at)) checkIns06(staffId, at, switches.since(InsiderRule.INS_06));
+        accessReceipts.save(new InsiderAccessEventReceipt(event.eventId()));
     }
 
     private RuleSwitches ruleSwitches() {
@@ -497,16 +503,24 @@ public class InsiderDetectionService {
         var existing = alerts.findByStaffIdAndRuleCodeAndStatus(staffId, rule, InsiderAlertStatus.OPEN);
         InsiderAlert alert;
         boolean publish;
+        Set<Long> known;
         if (existing.isPresent()) {
             alert = existing.get();
+            known = eventIds.isEmpty() ? new HashSet<>() : new HashSet<>(evidence.findAccessEventIds(alert.getId()));
+            if (!severity.isHigherThan(alert.getSeverity())
+                    && !lastAt.truncatedTo(ChronoUnit.MICROS).isAfter(alert.getLastEventAt())
+                    && known.containsAll(eventIds)) {
+                return alert;
+            }
             publish = alert.refresh(severity, summary, lastAt, now)
                     && alert.getSeverity().isRaisedToOthers();
         } else {
             alert = alerts.save(InsiderAlert.open(staffId, rule, severity, summary, firstAt, lastAt, now));
+            known = new HashSet<>();
             publish = severity.isRaisedToOthers();
             log.info("내부자 경보 열림 alertId={} staffId={} rule={} severity={}", alert.getId(), staffId, rule, severity);
         }
-        addEvidence(alert.getId(), eventIds, now);
+        addEvidence(alert.getId(), eventIds, known, now);
         if (publish) {
             publisher.publishEvent(InsiderAlertRaised.builder()
                     .alertId(alert.getId())
@@ -521,8 +535,7 @@ public class InsiderDetectionService {
     }
 
     // 이미 있는 근거는 다시 넣지 않는다 — 같은 기록이 다시 와도 한 줄 (DB UNIQUE가 마지막 방어)
-    private void addEvidence(Long alertId, List<Long> eventIds, Instant now) {
-        Set<Long> known = new HashSet<>(evidence.findAccessEventIds(alertId));
+    private void addEvidence(Long alertId, List<Long> eventIds, Set<Long> known, Instant now) {
         for (Long eventId : eventIds) {
             if (known.add(eventId)) evidence.save(InsiderAlertEvidence.of(alertId, eventId, now));
         }

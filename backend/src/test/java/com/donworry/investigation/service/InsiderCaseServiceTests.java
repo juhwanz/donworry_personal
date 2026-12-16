@@ -10,6 +10,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.donworry.DuplicateDeliveryTest;
 import com.donworry.fds.api.InsiderAlertCloser;
 import com.donworry.fds.api.InsiderAlertRaised;
 import com.donworry.fds.api.InsiderAlertReader;
@@ -30,6 +31,7 @@ import com.donworry.investigation.entity.InsiderCaseAlert;
 import com.donworry.investigation.entity.InsiderCaseDecision;
 import com.donworry.investigation.entity.InsiderCaseStatus;
 import com.donworry.investigation.entity.SecurityCase;
+import com.donworry.investigation.listener.InsiderAlertRaisedListener;
 import com.donworry.investigation.repository.InsiderCaseAlertRepository;
 import com.donworry.investigation.repository.InsiderCaseRepository;
 import com.donworry.investigation.repository.SecurityCaseRepository;
@@ -37,6 +39,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -141,6 +144,30 @@ class InsiderCaseServiceTests {
         verify(cases, never()).save(any());
         assertThat(link.getSeverity()).isEqualTo(InsiderAlertSeverity.CRITICAL);
         assertThat(existing.getSeverity()).isEqualTo(InsiderAlertSeverity.CRITICAL);
+    }
+
+    // 동일 중대 경보는 이미 연결된 사건과 보고서 요청을 추가로 만들지 않는다
+    @Test
+    @DuplicateDeliveryTest(listener = InsiderAlertRaisedListener.class, event = InsiderAlertRaised.class)
+    void alertRaised_whenDeliveredTwice_linksOnce() {
+        var event = event(501L, InsiderAlertSeverity.CRITICAL);
+        when(alertReader.isOpen(event.alertId())).thenReturn(true);
+        when(cases.findByStaffIdAndStatus(STAFF_ID, InsiderCaseStatus.OPEN)).thenReturn(Optional.empty());
+        when(cases.save(any(InsiderCase.class))).thenAnswer(call -> withId(call.getArgument(0), CASE_ID));
+        var saved = new AtomicReference<InsiderCaseAlert>();
+        when(links.findById(event.alertId())).thenAnswer(call -> Optional.ofNullable(saved.get()));
+        when(links.save(any(InsiderCaseAlert.class))).thenAnswer(call -> {
+            InsiderCaseAlert row = call.getArgument(0);
+            saved.set(row);
+            return row;
+        });
+        var listener = new InsiderAlertRaisedListener(service);
+        listener.on(event);
+        listener.on(event);
+
+        verify(links).save(any(InsiderCaseAlert.class));
+        verify(cases).save(any());
+        verify(events).publishEvent(any(InsiderCaseChanged.class));
     }
 
     // 판정으로 닫힌 사건에 묶였던 경보가 늦게 다시 와도 사건을 새로 열지 않는다

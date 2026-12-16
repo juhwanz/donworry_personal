@@ -4,8 +4,10 @@ import static org.assertj.core.api.Assertions.*;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.Mockito.*;
 
+import com.donworry.DuplicateDeliveryTest;
 import com.donworry.MariaDbTestContainerConfig;
 import com.donworry.payment.entity.Payment;
+import com.donworry.payment.listener.CaptureCompletedListener;
 import com.donworry.payment.repository.PaymentRepository;
 import com.donworry.settlement.api.CaptureCompleted;
 import com.donworry.settlement.api.CaptureRequested;
@@ -172,6 +174,29 @@ class PaymentCaptureRecoveryTests {
             assertThat(completed(original)).isTrue();
         });
         assertThat(publicationId(CaptureCompleted.class, id)).isEqualTo(original);
+        assertThat(count("captures", id)).isEqualTo(1);
+        assertThat(count("settlements", id)).isEqualTo(1);
+    }
+
+    // 완료가 커밋된 뒤 같은 이벤트가 다시 와도 매입과 정산은 한 건씩 남는다
+    @Test
+    @DuplicateDeliveryTest(listener = CaptureCompletedListener.class, event = CaptureCompleted.class)
+    void complete_whenDeliveredTwice_preservesCaptureAndSettlement() {
+        long id = flow.createAndAuthorize(input()).paymentId();
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+            assertThat(state(id)).isEqualTo("CAPTURED");
+            assertThat(completed(publicationId(CaptureCompleted.class, id))).isTrue();
+        });
+        publish(completionEvent(id));
+        await().atMost(Duration.ofSeconds(10))
+                .untilAsserted(
+                        () -> assertThat(jdbc.queryForObject("""
+                        SELECT COUNT(*) FROM EVENT_PUBLICATION WHERE EVENT_TYPE = ?
+                        AND JSON_VALUE(SERIALIZED_EVENT, '$.paymentId') = ? AND COMPLETION_DATE IS NOT NULL
+                        """, Long.class, CaptureCompleted.class.getName(), id))
+                                .isEqualTo(2));
+
+        assertThat(state(id)).isEqualTo("CAPTURED");
         assertThat(count("captures", id)).isEqualTo(1);
         assertThat(count("settlements", id)).isEqualTo(1);
     }

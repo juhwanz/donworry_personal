@@ -1,7 +1,10 @@
-package com.donworry.investigation.listener;
+package com.donworry.investigation.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 
 import com.donworry.MariaDbTestContainerConfig;
 import com.donworry.identity.api.CurrentStaff;
@@ -13,10 +16,6 @@ import com.donworry.investigation.dto.CaseDetailResponse.HistoryResponse;
 import com.donworry.investigation.dto.DecisionSubmitRequest;
 import com.donworry.investigation.entity.Decision;
 import com.donworry.investigation.repository.SecurityCaseRepository;
-import com.donworry.investigation.service.CaseDecisionService;
-import com.donworry.investigation.service.CaseIntakeService;
-import com.donworry.investigation.service.CaseQueryService;
-import com.donworry.investigation.service.HeldPayment;
 import com.donworry.payment.entity.Payment;
 import com.donworry.payment.repository.PaymentRepository;
 import java.time.Duration;
@@ -24,16 +23,21 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.support.TransactionTemplate;
 
 // 실제 P5 PaymentActionRequester · P6 매입까지 이어서 판정 → 금융 조치 완료 → 인계 ACCEPTED → Case 종료를 확인한다 (#161)
@@ -72,6 +76,12 @@ class PaymentActionFlowTests {
 
     @Autowired
     JdbcTemplate jdbc;
+
+    @Autowired
+    ApplicationEventPublisher events;
+
+    @MockitoSpyBean
+    PaymentFinancialActionGateway gateway;
 
     // 판정 ID 시작값 — P5 테스트는 같은 DB에 decisionId = paymentId인 임의 조치를 남긴다
     // P3 판정 ID가 그 값과 겹치면 P5가 DECISION_ACTION_CONFLICT로 거절하므로, 이 테스트의 판정은 겹치지 않는 범위에서 만든다
@@ -115,6 +125,51 @@ class PaymentActionFlowTests {
         });
         assertThat(acceptedHistory(closed).eventData()).containsKey("completedAt");
         assertThat(paymentStatus(closed)).isEqualTo("VOIDED");
+    }
+
+    // 같은 인계가 금융 조치 경계에 동시에 도달해도 조치·매입·정산·인계는 한 번씩 반영된다
+    @Test
+    void handoffRequested_whenDeliveredConcurrently_createsOneFinancialAction() throws Exception {
+        doReturn(FinancialActionGateway.Receipt.pending()).when(gateway).request(any());
+        Long caseId = decide(Decision.ACCEPT);
+        var pending = caseQueryService.detail(caseId);
+        var event = new InvestigationEvents.HandoffRequested(
+                pending.handoffs().getFirst().handoffId());
+        long paymentId = pending.payments().getFirst().paymentId();
+
+        var bothArrived = new CyclicBarrier(2);
+        doAnswer(call -> {
+                    bothArrived.await(10, TimeUnit.SECONDS);
+                    return call.callRealMethod();
+                })
+                .when(gateway)
+                .request(any());
+
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var first =
+                    pool.submit(() -> transactionTemplate.executeWithoutResult(status -> events.publishEvent(event)));
+            var second = pool.submit(() -> transactionTemplate.executeWithoutResult(
+                    status -> events.publishEvent(new InvestigationEvents.HandoffRequested(event.handoffId()))));
+            first.get(20, TimeUnit.SECONDS);
+            second.get(20, TimeUnit.SECONDS);
+        }
+
+        var closed = awaitCase(caseId, "CLOSED");
+        assertThat(closed.history())
+                .extracting(HistoryResponse::eventType)
+                .containsOnlyOnce("HANDOFF_ACCEPTED", "CASE_CLOSED");
+        assertThat(jdbc.queryForObject(
+                        "SELECT COUNT(*) FROM payment_actions WHERE payment_id = ?", Long.class, paymentId))
+                .isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM captures WHERE payment_id = ?", Long.class, paymentId))
+                .isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM settlements WHERE payment_id = ?", Long.class, paymentId))
+                .isEqualTo(1);
+        assertThat(jdbc.queryForObject("""
+                SELECT COUNT(*) FROM EVENT_PUBLICATION WHERE EVENT_TYPE = ?
+                 AND JSON_VALUE(SERIALIZED_EVENT, '$.handoffId') = ? AND COMPLETION_DATE IS NOT NULL
+                """, Long.class, event.getClass().getName(), event.handoffId()))
+                .isEqualTo(3);
     }
 
     private Long decide(Decision decision) {

@@ -106,6 +106,7 @@ erDiagram
     fds_rule_policies ||..o{ fds_rule_change_requests : "rule_code (논리 참조)"
     insider_alerts ||--o{ insider_alert_evidences : "alert_id"
     staff_access_events ||..o{ insider_alert_evidences : "access_event_id (P1 접근 기록)"
+    staff_access_events ||..o| insider_access_event_receipts : "access_event_id (P1 접근 기록)"
     platform_users ||..o{ insider_alerts : "staff_id"
     fds_operator_access_detections ||--o{ fds_operator_access_detection_evidences : "detection_id"
     fds_operator_access_events ||--o{ fds_operator_access_detection_evidences : "operator_access_event_id"
@@ -113,6 +114,7 @@ erDiagram
 
 - [오류 분석 SQL](../../backend/src/main/resources/db/migration/V20261027_101722__create_fds_failure_analyses.sql)의 요청 UUID는 NOT NULL이지만 FK가 없습니다. [서비스](../../backend/src/main/java/com/donworry/fds/service/FdsFailureAnalysisService.java)는 평가 미발견에도 분석을 저장하고 `EVALUATION_NOT_FOUND`를 발행하므로 실제 평가가 0 또는 1개입니다.
 - [룰 관리 SQL](../../backend/src/main/resources/db/migration/V20261028_155511__create_fds_rule_management_tables.sql)에 `rule_code` FK는 없습니다. [정상 요청 경로](../../backend/src/main/java/com/donworry/fds/service/FdsRuleManagementService.java)가 정책을 조회한 뒤 요청을 저장합니다.
+- [직원 접근 이벤트 처리 기록](../decisions/0089-staff-access-event-receipts.md)은 P1의 `access_event_id`를 논리 참조하며 이벤트당 최대 한 행을 저장합니다.
 - [접근 탐지 SQL](../../backend/src/main/resources/db/migration/V20261104_152441__create_operator_access_detection_tables.sql)은 증거 FK 2개를 만들고 룰 코드 길이를 변경합니다. 룰 정책과 요청 사이에 FK를 추가하지는 않습니다.
 
 ## P3 사건·판정과 P4 보고서

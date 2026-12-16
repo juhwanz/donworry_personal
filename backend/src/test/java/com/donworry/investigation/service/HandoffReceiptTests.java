@@ -4,7 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.verify;
 
+import com.donworry.DuplicateDeliveryTest;
 import com.donworry.MariaDbTestContainerConfig;
 import com.donworry.identity.api.CurrentStaff;
 import com.donworry.identity.api.StaffSummary;
@@ -15,10 +18,12 @@ import com.donworry.investigation.dto.CaseDetailResponse.HistoryResponse;
 import com.donworry.investigation.dto.DecisionSubmitRequest;
 import com.donworry.investigation.entity.ActionType;
 import com.donworry.investigation.entity.Decision;
+import com.donworry.investigation.listener.PaymentActionResultListener;
 import com.donworry.investigation.repository.ActionHandoffRepository;
 import com.donworry.investigation.repository.SecurityCaseRepository;
 import com.donworry.investigation.service.FinancialActionGateway.Command;
 import com.donworry.investigation.service.FinancialActionGateway.Receipt;
+import com.donworry.payment.api.PaymentActionResult;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -28,9 +33,12 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 // P5 결과가 응답 · 결과 이벤트 · 다시 확인으로 늦게 · 여러 번 · 어긋나게 오는 경우를 확인한다 (ADR-0027 완료 기반)
 // 금융 조치 경계는 기본으로 처리 중(PENDING)을 돌려주게 바꿔 두고, 결과는 HandoffService에 직접 넣는다
@@ -45,6 +53,12 @@ class HandoffReceiptTests {
     // 판정 · 다시 확인은 로그인한 보안 직원만 할 수 있다 — 기본은 보안 직원으로 고정한다
     @MockitoBean
     CurrentStaff currentStaff;
+
+    @Autowired
+    ApplicationEventPublisher events;
+
+    @Autowired
+    PlatformTransactionManager transactionManager;
 
     @Autowired
     CaseIntakeService caseIntakeService;
@@ -105,6 +119,28 @@ class HandoffReceiptTests {
         assertThat(incompletePublications(handoffId)).isZero();
     }
 
+    // 같은 인계 요청이 다시 와도 완료된 인계에는 금융 조치를 다시 요청하지 않는다
+    @Test
+    @DuplicateDeliveryTest(
+            listener = InvestigationAfterCommitListener.class,
+            event = InvestigationEvents.HandoffRequested.class)
+    void handoffRequested_whenDeliveredTwice_appliesReceiptOnce() {
+        clearInvocations(financialActionGateway);
+        given(financialActionGateway.request(capture)).willReturn(Receipt.accepted(55L));
+        var event = new InvestigationEvents.HandoffRequested(handoffId);
+        var transaction = new TransactionTemplate(transactionManager);
+        transaction.executeWithoutResult(status -> events.publishEvent(event));
+        transaction.executeWithoutResult(status -> events.publishEvent(event));
+
+        verify(financialActionGateway).request(capture);
+        var detail = caseQueryService.detail(caseId);
+        assertThat(detail.securityCase().status()).isEqualTo("CLOSED");
+        assertThat(detail.history())
+                .extracting(HistoryResponse::eventType)
+                .containsOnlyOnce("HANDOFF_ACCEPTED", "CASE_CLOSED");
+        assertThat(incompletePublications(handoffId)).isZero();
+    }
+
     // 금융 조치 호출이 예외로 끝나도 판정은 저장되고, 인계는 REQUESTED · 발행 기록은 미완료로 남아 다시 보낼 수 있다
     @Test
     void gatewayThrows_keepsRequestedAndLeavesPublicationIncomplete() {
@@ -142,9 +178,20 @@ class HandoffReceiptTests {
 
     // 같은 결과 이벤트가 두 번 와도 이력은 한 번만 남고 Case는 종료된다
     @Test
+    @DuplicateDeliveryTest(listener = PaymentActionResultListener.class, event = PaymentActionResult.class)
     void resultEventTwice_appliesOnceAndClosesCase() {
-        handoffService.applyResult(capture, Receipt.accepted(55L), Instant.now());
-        handoffService.applyResult(capture, Receipt.accepted(55L), Instant.now());
+        var listener = new PaymentActionResultListener(handoffService);
+        var result = new PaymentActionResult(
+                capture.paymentId(),
+                capture.decisionId(),
+                capture.actionType().name(),
+                idempotencyKey,
+                "ACCEPTED",
+                55L,
+                null,
+                Instant.now());
+        listener.on(result);
+        listener.on(result);
 
         CaseDetailResponse detail = caseQueryService.detail(caseId);
         assertThat(detail.securityCase().status()).isEqualTo("CLOSED");

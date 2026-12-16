@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.*;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.Mockito.*;
 
+import com.donworry.DuplicateDeliveryTest;
 import com.donworry.MariaDbTestContainerConfig;
 import com.donworry.fds.api.*;
 import com.donworry.payment.entity.*;
@@ -236,6 +237,9 @@ class PaymentFdsAnalysisMariaDbTests {
     // 늦은 동일 분석은 실행 중·종료 상태 및 최초 실행자를 초기화하지 않는다
     @ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings = {"REQUESTED", "COMPLETED", "MANUAL_REVIEW"})
+    @DuplicateDeliveryTest(
+            listener = FdsEvaluationFailureAnalyzedListener.class,
+            event = FdsEvaluationFailureAnalyzed.class)
     void receive_whenLateDuplicate_preservesProgressedState(String status) {
         var report = prepare("TRANSIENT_TEST");
         var event = event(report, FdsFailureDisposition.REEVALUATION_AVAILABLE);
