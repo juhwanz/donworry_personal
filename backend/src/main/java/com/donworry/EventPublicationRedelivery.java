@@ -16,8 +16,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.ApplicationArguments;
-import org.springframework.boot.ApplicationRunner;
+import org.springframework.boot.web.server.context.WebServerApplicationContext;
+import org.springframework.context.SmartLifecycle;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.modulith.events.EventPublication.Status;
 import org.springframework.modulith.events.IncompleteEventPublications;
@@ -26,7 +26,7 @@ import org.springframework.stereotype.Component;
 
 @Slf4j
 @Component
-public class EventPublicationRedelivery implements ApplicationRunner {
+public class EventPublicationRedelivery implements SmartLifecycle {
 
     private static final int BATCH_SIZE = 16;
     private static final Duration STARTUP_WAIT = Duration.ofSeconds(10);
@@ -41,6 +41,7 @@ public class EventPublicationRedelivery implements ApplicationRunner {
     private final boolean refundEnabled;
     private final String insiderReportEventType;
     private boolean startupComplete;
+    private volatile boolean running;
 
     EventPublicationRedelivery(
             NamedParameterJdbcTemplate jdbc,
@@ -61,7 +62,40 @@ public class EventPublicationRedelivery implements ApplicationRunner {
     }
 
     @Override
-    public synchronized void run(ApplicationArguments args) throws InterruptedException {
+    public int getPhase() {
+        return WebServerApplicationContext.START_STOP_LIFECYCLE_PHASE - 1;
+    }
+
+    @Override
+    public synchronized void start() {
+        if (!startupComplete) {
+            try {
+                recoverPreviousPublications();
+                startupComplete = true;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("이전 프로세스의 이벤트 복구가 중단됐습니다", e);
+            }
+        }
+        running = true;
+    }
+
+    @Override
+    public boolean isRunning() {
+        return running;
+    }
+
+    @Override
+    public synchronized void stop() {
+        running = false;
+    }
+
+    @Override
+    public boolean isPauseable() {
+        return false;
+    }
+
+    synchronized void recoverPreviousPublications() throws InterruptedException {
         // The previous process is gone. New deliveries have publication dates at or after this startup boundary.
         int recovered = jdbc.update("""
                 UPDATE EVENT_PUBLICATION
@@ -75,7 +109,6 @@ public class EventPublicationRedelivery implements ApplicationRunner {
         retry(general, startedAt, deadline);
         retry(refund, startedAt, deadline);
         retry(insiderReport, startedAt, deadline);
-        startupComplete = true;
     }
 
     @Scheduled(
@@ -100,7 +133,7 @@ public class EventPublicationRedelivery implements ApplicationRunner {
     }
 
     private void retry(Policy policy, Instant before, long startupDeadline) throws InterruptedException {
-        if (startupDeadline == 0 && !startupComplete) return;
+        if (startupDeadline == 0 && !running) return;
         if (policy == refund && !refundEnabled) return;
         collectOutcomes();
 
