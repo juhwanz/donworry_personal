@@ -322,13 +322,31 @@ class CaseFlowTests {
             listener = InvestigationAfterCommitListener.class,
             event = InvestigationEvents.CaseEvidenceChanged.class)
     void evidenceChanged_whenDeliveredTwice_createsOneReport() {
-        var securityCase =
-                securityCaseRepository.save(SecurityCase.open(1L, customer(), CaseType.PAYMENT_FRAUD, Instant.now()));
+        Instant now = Instant.now();
+        var securityCase = securityCaseRepository.save(SecurityCase.open(1L, customer(), CaseType.PAYMENT_FRAUD, now));
+        Long paymentId = payments.registerHeld(300_000L, 65, TestPaymentInfoStore.DEFAULT_RULES, now)
+                .paymentId();
+        casePaymentRepository.save(CasePayment.link(securityCase, paymentId, now));
         var event =
                 new InvestigationEvents.CaseEvidenceChanged(securityCase.getId(), securityCase.getEvidenceVersion());
         transactions.executeWithoutResult(status -> events.publishEvent(event));
-        transactions.executeWithoutResult(status -> events.publishEvent(event));
+        transactions.executeWithoutResult(status -> events.publishEvent(
+                new InvestigationEvents.CaseEvidenceChanged(event.caseId(), event.evidenceVersion())));
 
+        assertThat(jdbc.queryForObject(
+                        """
+                SELECT COUNT(*) FROM EVENT_PUBLICATION
+                WHERE EVENT_TYPE = ? AND LISTENER_ID = ? AND COMPLETION_DATE IS NOT NULL
+                  AND JSON_VALUE(SERIALIZED_EVENT, '$.caseId') = ?
+                  AND JSON_VALUE(SERIALIZED_EVENT, '$.evidenceVersion') = ?
+                """,
+                        Long.class,
+                        event.getClass().getName(),
+                        InvestigationAfterCommitListener.class.getName() + ".on("
+                                + event.getClass().getName() + ")",
+                        event.caseId(),
+                        event.evidenceVersion()))
+                .isEqualTo(2);
         assertThat(reportGateway.findByCase(securityCase.getId()))
                 .singleElement()
                 .extracting(ReportGateway.ReportSnapshot::evidenceVersion)

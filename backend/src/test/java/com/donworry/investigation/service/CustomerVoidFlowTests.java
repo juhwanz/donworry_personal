@@ -39,6 +39,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
@@ -62,6 +63,9 @@ class CustomerVoidFlowTests {
 
     @Autowired
     ApplicationEventPublisher events;
+
+    @Autowired
+    JdbcTemplate jdbc;
 
     @Autowired
     PlatformTransactionManager transactionManager;
@@ -227,15 +231,35 @@ class CustomerVoidFlowTests {
         var event = new InvestigationEvents.CaseEvidenceChanged(
                 held.caseId(),
                 caseQueryService.detail(held.caseId()).securityCase().evidenceVersion());
+        // CaseIntakeService가 결제를 연결할 때 같은 버전의 이벤트를 먼저 발행한다.
+        assertThat(completedCustomerVoidPublications(event)).isEqualTo(1);
         var transaction = new TransactionTemplate(transactionManager);
         transaction.executeWithoutResult(status -> events.publishEvent(event));
-        transaction.executeWithoutResult(status -> events.publishEvent(event));
+        transaction.executeWithoutResult(status -> events.publishEvent(
+                new InvestigationEvents.CaseEvidenceChanged(event.caseId(), event.evidenceVersion())));
 
+        assertThat(completedCustomerVoidPublications(event)).isEqualTo(3);
         var detail = caseQueryService.detail(held.caseId());
         assertThat(detail.securityCase().status()).isEqualTo("CLOSED");
         assertThat(detail.history())
                 .extracting(HistoryResponse::eventType)
                 .containsOnlyOnce("PAYMENT_CANCELED_BY_CUSTOMER", "CASE_CLOSED");
+    }
+
+    private long completedCustomerVoidPublications(InvestigationEvents.CaseEvidenceChanged event) {
+        return jdbc.queryForObject(
+                """
+                SELECT COUNT(*) FROM EVENT_PUBLICATION
+                WHERE EVENT_TYPE = ? AND LISTENER_ID = ? AND COMPLETION_DATE IS NOT NULL
+                  AND JSON_VALUE(SERIALIZED_EVENT, '$.caseId') = ?
+                  AND JSON_VALUE(SERIALIZED_EVENT, '$.evidenceVersion') = ?
+                """,
+                Long.class,
+                event.getClass().getName(),
+                InvestigationAfterCommitListener.class.getName() + ".reflectCustomerVoid("
+                        + event.getClass().getName() + ")",
+                event.caseId(),
+                event.evidenceVersion());
     }
 
     // 연결 직후 보고서 요청이 실패해도 고객 취소 확인은 따로 돌아 반영된다 (PR #436 리뷰)

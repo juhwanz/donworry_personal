@@ -1,6 +1,7 @@
 package com.donworry.settlement.service;
 
 import static org.assertj.core.api.Assertions.*;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
@@ -16,14 +17,18 @@ import java.util.concurrent.*;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Tag("mariadb")
-@SpringBootTest(properties = "spring.datasource.hikari.maximum-pool-size=2")
+@SpringBootTest(
+        properties = {"spring.datasource.hikari.maximum-pool-size=2", "settlement.refund-receiving.enabled=true"})
 @Import(MariaDbTestContainerConfig.class)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class RefundAdjustmentMariaDbTests {
@@ -44,8 +49,14 @@ class RefundAdjustmentMariaDbTests {
     @Autowired
     SettlementCompletionTransactionService payout;
 
-    @Autowired
+    @MockitoSpyBean
     RefundAdjustmentService service;
+
+    @Autowired
+    ApplicationEventPublisher events;
+
+    @Autowired
+    PlatformTransactionManager transactions;
 
     @MockitoSpyBean
     SettlementRefundAdjustmentRepository adjustments;
@@ -79,6 +90,10 @@ class RefundAdjustmentMariaDbTests {
 
     @AfterEach
     void clean() {
+        jdbc.update("""
+                DELETE FROM EVENT_PUBLICATION
+                WHERE LISTENER_ID = ? AND JSON_VALUE(SERIALIZED_EVENT, '$.cancellationId') = ?
+                """, PaymentRefundSucceededListener.LISTENER_ID, CANCELLATION);
         jdbc.update("DELETE FROM settlement_refund_adjustments WHERE merchant_id=?", MERCHANT);
         jdbc.update(
                 "DELETE i FROM merchant_payout_items i JOIN merchant_payouts p ON p.payout_id=i.payout_id WHERE p.merchant_id=?",
@@ -218,8 +233,9 @@ class RefundAdjustmentMariaDbTests {
         assertThat(count()).isEqualTo(1);
     }
 
+    // 동시에 같은 환불을 처리하면 두 서비스 호출이 동일한 조정 ID를 반환한다
     @Test
-    void receive_whenConcurrent_storesOneReceiptAfterRowLock() throws Exception {
+    void record_whenConcurrent_returnsSameReceiptAfterRowLock() throws Exception {
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         doAnswer(call -> {
@@ -230,14 +246,13 @@ class RefundAdjustmentMariaDbTests {
                 })
                 .when(captures)
                 .findById(source.getCaptureId());
-        var listener = new PaymentRefundSucceededListener(service);
         try (var pool = Executors.newFixedThreadPool(2)) {
-            var first = pool.submit(() -> listener.on(event));
+            var first = pool.submit(() -> service.record(event));
             assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
             var secondStarted = new CountDownLatch(1);
             var second = pool.submit(() -> {
                 secondStarted.countDown();
-                listener.on(event);
+                return service.record(event);
             });
             assertThat(secondStarted.await(10, TimeUnit.SECONDS)).isTrue();
             try {
@@ -245,13 +260,53 @@ class RefundAdjustmentMariaDbTests {
             } finally {
                 release.countDown();
             }
-            first.get(20, TimeUnit.SECONDS);
-            second.get(20, TimeUnit.SECONDS);
+            assertThat(first.get(20, TimeUnit.SECONDS).getAdjustmentId())
+                    .isEqualTo(second.get(20, TimeUnit.SECONDS).getAdjustmentId());
         } finally {
             release.countDown();
         }
         assertThat(count()).isEqualTo(1);
         verify(captures, times(1)).findById(source.getCaptureId());
+    }
+
+    // 환불 이벤트 두 발행이 실제 리스너에서 겹쳐도 조정은 한 번만 반영되고 두 발행 모두 완료된다
+    @Test
+    void receive_whenDeliveredConcurrently_completesBothPublicationsAndStoresOneReceipt() {
+        var barrier = new CyclicBarrier(2);
+        doAnswer(call -> {
+                    barrier.await(10, TimeUnit.SECONDS);
+                    return call.callRealMethod();
+                })
+                .when(service)
+                .record(event);
+        var replay = new PaymentRefundSucceeded(
+                event.cancellationId(),
+                event.paymentId(),
+                event.captureId(),
+                event.merchantId(),
+                event.cancellationAmount(),
+                event.canceledAt());
+
+        var transaction = new TransactionTemplate(transactions);
+        transaction.executeWithoutResult(status -> events.publishEvent(event));
+        transaction.executeWithoutResult(status -> events.publishEvent(replay));
+
+        await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> {
+            assertThat(jdbc.queryForObject(
+                            """
+                    SELECT COUNT(*) FROM EVENT_PUBLICATION
+                    WHERE EVENT_TYPE = ? AND LISTENER_ID = ? AND COMPLETION_DATE IS NOT NULL
+                      AND JSON_VALUE(SERIALIZED_EVENT, '$.cancellationId') = ?
+                    """,
+                            Long.class,
+                            PaymentRefundSucceeded.class.getName(),
+                            PaymentRefundSucceededListener.LISTENER_ID,
+                            event.cancellationId()))
+                    .isEqualTo(2);
+            assertThat(count()).isEqualTo(1);
+            assertThat(settlements.findByPaymentId(PAYMENT).orElseThrow().getStatus())
+                    .isEqualTo(SettlementStatus.CANCELED);
+        });
     }
 
     @Test
