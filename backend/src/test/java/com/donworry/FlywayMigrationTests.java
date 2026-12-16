@@ -2,7 +2,10 @@ package com.donworry;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Objects;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.MigrationInfo;
 import org.flywaydb.core.api.MigrationState;
@@ -12,6 +15,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.annotation.Transactional;
 
 // 빈 MariaDB에서 앱을 기동해 migration 전체 적용 + JPA validate를 확인한다
 // 컨텍스트가 뜨는 것 자체가 1차 검사: SQL 오류·버전 충돌·Entity 불일치면 여기서 실패
@@ -58,5 +62,37 @@ class FlywayMigrationTests {
                 """, Integer.class);
 
         assertThat(count).isOne();
+    }
+
+    // 기존 발행 중 FDS에서 완료한 접근 이벤트만 처리 기록으로 옮긴다
+    @Test
+    @Transactional
+    void insiderAccessReceipts_backfillOnlyCompletedDetection() throws IOException {
+        String detectionListener = "com.donworry.fds.listener.StaffAccessRecordedListener"
+                + ".on(com.donworry.identity.api.StaffAccessRecorded)";
+        insertAccessPublication(detectionListener, 990_001L, true);
+        insertAccessPublication(detectionListener, 990_001L, true);
+        insertAccessPublication(detectionListener, 990_002L, false);
+        insertAccessPublication("other.listener", 990_003L, true);
+
+        try (var script = Objects.requireNonNull(getClass()
+                .getResourceAsStream("/db/migration/V20261215_212517__backfill_insider_access_event_receipts.sql"))) {
+            jdbcTemplate.update(new String(script.readAllBytes(), StandardCharsets.UTF_8));
+        }
+
+        assertThat(jdbcTemplate.queryForList("""
+                SELECT access_event_id
+                FROM insider_access_event_receipts
+                WHERE access_event_id BETWEEN 990001 AND 990003
+                """, Long.class)).containsExactly(990_001L);
+    }
+
+    private void insertAccessPublication(String listenerId, long eventId, boolean completed) {
+        jdbcTemplate.update("""
+                INSERT INTO EVENT_PUBLICATION
+                    (ID, LISTENER_ID, EVENT_TYPE, SERIALIZED_EVENT, PUBLICATION_DATE, COMPLETION_DATE)
+                VALUES (UUID(), ?, 'com.donworry.identity.api.StaffAccessRecorded',
+                    JSON_OBJECT('eventId', ?), UTC_TIMESTAMP(6), IF(?, UTC_TIMESTAMP(6), NULL))
+                """, listenerId, eventId, completed);
     }
 }

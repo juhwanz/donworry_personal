@@ -80,6 +80,10 @@ class InsiderDetectionConcurrencyMariaDbTests {
     @AfterEach
     void cleanUp() {
         jdbc.update(
+                "DELETE r FROM insider_access_event_receipts r JOIN staff_access_events e"
+                        + " ON e.event_id = r.access_event_id WHERE e.staff_id=?",
+                staffId);
+        jdbc.update(
                 "DELETE e FROM insider_alert_evidences e JOIN insider_alerts a ON a.alert_id = e.alert_id"
                         + " WHERE a.staff_id=?",
                 staffId);
@@ -128,6 +132,39 @@ class InsiderDetectionConcurrencyMariaDbTests {
                         Integer.class,
                         staffId))
                 .isEqualTo(3);
+        assertThat(receiptCount(last.eventId())).isEqualTo(1);
+    }
+
+    // 탐지가 롤백되면 완료 기록도 함께 롤백되고, 다시 받은 같은 이벤트는 정상 처리한다
+    @Test
+    void detect_whenRolledBack_allowsSameEventToBeRetried() {
+        Instant t0 = Instant.now().minusSeconds(300);
+        deniedAt(11L, t0);
+        deniedAt(12L, t0.plusSeconds(60));
+        deniedAt(13L, t0.plusSeconds(120));
+        var event = accessReader.findRecent(staffId, t0, t0.plusSeconds(120)).getLast();
+
+        new TransactionTemplate(transactions).executeWithoutResult(status -> {
+            detectionService.detect(event);
+            assertThat(receiptCount(event.eventId())).isEqualTo(1);
+            status.setRollbackOnly();
+        });
+        assertThat(receiptCount(event.eventId())).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM insider_alerts WHERE staff_id=?", Integer.class, staffId))
+                .isZero();
+
+        detectionService.detect(event);
+
+        assertThat(receiptCount(event.eventId())).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM insider_alerts WHERE staff_id=?", Integer.class, staffId))
+                .isEqualTo(1);
+    }
+
+    private long receiptCount(Long accessEventId) {
+        return jdbc.queryForObject(
+                "SELECT COUNT(*) FROM insider_access_event_receipts WHERE access_event_id=?",
+                Long.class,
+                accessEventId);
     }
 
     // (#627 리뷰) 탐지가 열린 경보를 읽은 사이 관리자가 닫으면, 탐지가 예전 OPEN 값으로 덮어써 닫은 판단이 사라진다

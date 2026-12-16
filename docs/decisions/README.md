@@ -26,6 +26,8 @@
 
 ## 목록
 
+개인 저장소 #23: [0089 직원 접근 이벤트 처리 기록](0089-staff-access-event-receipts.md) — 채택.
+
 개인 저장소 #13: [0088 로컬 결제 모니터링](0088-local-payment-monitoring.md) — 제안, 부하 기준선 측정 준비.
 
 P4 #624: [0086 보고서 뒤 사건 질문 · 답변 — 저장된 보고서 사실로 답하고, 필요할 때만 넓혀 본다](0086-report-case-questions.md) — 제안, 사용자 설계 결정(11/09). 접근 기록 종류 `REPORT_QUESTION` 추가는 P1 확인 필요.

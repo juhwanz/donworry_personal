@@ -6,10 +6,12 @@ import com.donworry.fds.api.InsiderRule;
 import com.donworry.fds.api.StaffCaseScope;
 import com.donworry.fds.api.StaffCaseScopeReader;
 import com.donworry.fds.entity.FdsRulePolicy;
+import com.donworry.fds.entity.InsiderAccessEventReceipt;
 import com.donworry.fds.entity.InsiderAlert;
 import com.donworry.fds.entity.InsiderAlertEvidence;
 import com.donworry.fds.entity.InsiderAlertStatus;
 import com.donworry.fds.repository.FdsRulePolicyRepository;
+import com.donworry.fds.repository.InsiderAccessEventReceiptRepository;
 import com.donworry.fds.repository.InsiderAlertEvidenceRepository;
 import com.donworry.fds.repository.InsiderAlertRepository;
 import com.donworry.identity.api.LoginAttackCriteria;
@@ -80,6 +82,7 @@ public class InsiderDetectionService {
     private final StaffAccountLocker locker;
     private final FdsRulePolicyRepository rulePolicies;
     private final LoginTrafficReader traffic;
+    private final InsiderAccessEventReceiptRepository accessReceipts;
 
     @Transactional
     public void detect(StaffAccessRecorded event) {
@@ -92,6 +95,7 @@ public class InsiderDetectionService {
 
         Long staffId = event.staffId();
         alerts.lockDetectionState(staffId);
+        if (accessReceipts.existsByAccessEventId(event.eventId())) return;
 
         RuleSwitches switches = ruleSwitches();
         Instant at = event.occurredAt();
@@ -111,6 +115,7 @@ public class InsiderDetectionService {
             if (ins09) checkIns09(staffId, at, scope, switches.since(InsiderRule.INS_09));
         }
         if (switches.counts(InsiderRule.INS_06, at)) checkIns06(staffId, at, switches.since(InsiderRule.INS_06));
+        accessReceipts.save(new InsiderAccessEventReceipt(event.eventId()));
     }
 
     private RuleSwitches ruleSwitches() {
@@ -298,9 +303,7 @@ public class InsiderDetectionService {
         // 탈취 의심은 내보내기를 기다리지 않고 바로 정지 · 세션 끊기 (#790, 2차 인증 전까지) — 직원 잠금을 잡은 채로 한다(raiseExportBlock과 같은 순서)
         // 정지는 P1이 따로 커밋한다. 실패해도 경보는 남긴다 — 높음 경보라 내보내기는 문지기가 막는다
         try {
-            if (!locker.isLocked(staffId)) {
-                locker.lockBySystem(staffId, StaffLockReason.LOGIN_TAKEOVER_SUSPECTED, alertId);
-            }
+            locker.lockBySystem(staffId, StaffLockReason.LOGIN_TAKEOVER_SUSPECTED, alertId);
         } catch (RuntimeException e) {
             log.error("INS-10 계정 정지 실패 — 경보는 열림 staffId={} alertId={}", staffId, alertId, e);
         }

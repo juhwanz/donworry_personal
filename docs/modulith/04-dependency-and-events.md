@@ -120,8 +120,8 @@ CaptureRequested(paymentId=101) 또 도착 → 이미 있음 → 저장하지 �
 | `PaymentActionResultListener.on` | 인계 완료·실패와 사건 상태 이력 | 멱등키로 인계 행을 잠그고 기존 결과와 대조한다. 실제 완료 시각 보완도 이력에서 한 번만 기록한다 |
 | `PaymentCustomerVoidListener.on` | 고객 취소·사건 종료 이력 | 사건 행을 잠그고 P5 원본 및 이미 반영된 `cancellationId`를 확인한다 |
 | `FdsEvaluationFailureAnalyzedListener.on` | 분석 결과 재저장, 재평가 진행 상태 초기화 | 복구 행을 잠그고 같은 분석 결과면 진행 상태와 최초 요청 정보를 보존한다 |
-| `StaffAccessRecordedListener.on` | 경보·근거 추가, 이미 처리한 경보 갱신 | 직원별로 직렬화한다. 새 근거·이벤트 시각·등급 상승이 없으면 경보를 갱신하지 않는다 |
-| `StaffLoginUnderAttackListener.on` | 경보 갱신, 정지 기록·세션 만료 중복 | 경보에 남은 첫·마지막 로그인 시각과 마지막 판정 시각을 확인한다. 열린 경보의 예전 알림은 최신 요약을 덮지 않고 정지 중인 계정은 다시 정지하지 않는다 |
+| `StaffAccessRecordedListener.on` | 경보·근거 추가, 이미 처리한 경보 갱신 | 직원별로 직렬화한 뒤 이벤트 ID를 확인한다. 첫 수신의 탐지와 처리 기록을 같은 트랜잭션으로 커밋한다 ([ADR-0089](../decisions/0089-staff-access-event-receipts.md)) |
+| `StaffLoginUnderAttackListener.on` | 경보 갱신, 정지 기록·세션 만료 중복 | 경보에 남은 첫·마지막 로그인 시각과 마지막 판정 시각을 확인한다. 열린 경보의 예전 알림은 최신 요약을 보존한다. 계정 정지는 P1이 별도 트랜잭션에서 계정 잠금을 잡고 기존 정지를 확인한다 |
 | `OperatorAccessDeniedListener.on` | 거절 건수·탐지 근거 증가, 계정 정지 | 계정별로 수신을 직렬화하고 P1의 이벤트 ID로 기존 거절을 확인한다 |
 | `InsiderAlertRaisedListener.on` | 내부자 사건·경보 연결 또는 보고서 요청 | 경보 ID로 기존 연결을 찾는다. 같은 등급을 다시 받으면 사건을 갱신하지 않는다 |
 | `InsiderReportListener.on` | 내부자 해제 검토 보고서 버전 증가 | 사건별 잠금과 보고서 생성 계기 조회로 이미 기록된 판을 보존한다 |

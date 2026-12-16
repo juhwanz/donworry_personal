@@ -36,7 +36,7 @@
 
 ## 2. 테이블 소유
 
-표 68개를 담당별로 나눴습니다. "계약" 칸의 링크는 칸 단위 설명이 있는 곳입니다. 비어 있으면 아래 "더 읽을 문서"나 SQL을 봅니다.
+표 69개를 담당별로 나눴습니다. "계약" 칸의 링크는 칸 단위 설명이 있는 곳입니다. 비어 있으면 아래 "더 읽을 문서"나 SQL을 봅니다.
 
 > 🔒 표시는 업무 데이터가 아니라 **작업을 한 줄로 세우기 위한 잠금 행**입니다.
 
@@ -62,7 +62,7 @@
 
 더 읽을 문서: [관리 계정](../identity/129-admin-account-design.md) · [로그인 잠금](../identity/127-login-attempt-design.md) · [로그인 이력](../identity/147-login-history-design.md) · [신청](../identity/315-application-design.md) · [승인](../identity/315-approval-design.md) · [주소](../identity/354-pr1-application-design.md) · [키 · 연동](../identity/354-pr-b-key-design.md) · [상태 전환](../identity/131-status-transition.md) · [CakeShop 시드](../identity/246-cakeshop-provisioning.md)
 
-### P2 정후 — 이상거래 탐지 (`fds`, 14개)
+### P2 정후 — 이상거래 탐지 (`fds`, 15개)
 
 | 표 | 무엇을 담나 | 계약 |
 | --- | --- | --- |
@@ -80,6 +80,7 @@
 | `insider_alerts` | 보안 직원 내부자 경보 (규칙 · 심각도 · 종결) | |
 | `insider_alert_evidences` | 경보의 근거가 된 직원 접근 기록 연결 | |
 | `insider_detection_states` | 🔒 같은 직원의 탐지를 하나씩 처리하기 위한 직원별 행 | |
+| `insider_access_event_receipts` | FDS가 처리한 직원 접근 이벤트 ID. `receipt_id`는 자동 증가 PK, `access_event_id`는 유일한 P1 논리 참조 | [ADR-0089](../decisions/0089-staff-access-event-receipts.md) |
 
 ### P3 수민 — 사건 · 판정 (`investigation`, 10개)
 

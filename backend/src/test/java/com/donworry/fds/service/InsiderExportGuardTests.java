@@ -20,6 +20,7 @@ import com.donworry.fds.api.StaffCaseScopeReader;
 import com.donworry.fds.entity.InsiderAlert;
 import com.donworry.fds.entity.InsiderAlertStatus;
 import com.donworry.fds.repository.FdsRulePolicyRepository;
+import com.donworry.fds.repository.InsiderAccessEventReceiptRepository;
 import com.donworry.fds.repository.InsiderAlertEvidenceRepository;
 import com.donworry.fds.repository.InsiderAlertRepository;
 import com.donworry.identity.api.LoginAttackCriteria;
@@ -69,7 +70,8 @@ class InsiderExportGuardTests {
             mock(StaffCaseScopeReader.class),
             locker,
             mock(FdsRulePolicyRepository.class),
-            traffic);
+            traffic,
+            mock(InsiderAccessEventReceiptRepository.class));
     private final InsiderExportGuardService guard = new InsiderExportGuardService(detection, locker);
 
     // 이 직원에게 열려 있는 경보 — 등급 조건 조회도 실제 쿼리처럼 이 목록에서 답한다

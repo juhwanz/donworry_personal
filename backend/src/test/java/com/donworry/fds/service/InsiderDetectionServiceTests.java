@@ -17,12 +17,14 @@ import com.donworry.fds.api.StaffCaseScope;
 import com.donworry.fds.api.StaffCaseScopeReader;
 import com.donworry.fds.dto.InsiderAlertDetailResponse;
 import com.donworry.fds.entity.FdsRulePolicy;
+import com.donworry.fds.entity.InsiderAccessEventReceipt;
 import com.donworry.fds.entity.InsiderAlert;
 import com.donworry.fds.entity.InsiderAlertEvidence;
 import com.donworry.fds.entity.InsiderAlertStatus;
 import com.donworry.fds.listener.StaffAccessRecordedListener;
 import com.donworry.fds.listener.StaffLoginUnderAttackListener;
 import com.donworry.fds.repository.FdsRulePolicyRepository;
+import com.donworry.fds.repository.InsiderAccessEventReceiptRepository;
 import com.donworry.fds.repository.InsiderAlertEvidenceRepository;
 import com.donworry.fds.repository.InsiderAlertRepository;
 import com.donworry.identity.api.CurrentStaff;
@@ -48,6 +50,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -93,6 +96,8 @@ class InsiderDetectionServiceTests {
             .build();
     private final FdsRulePolicyRepository rulePolicies = mock(FdsRulePolicyRepository.class);
     private final StaffAccountLocker locker = mock(StaffAccountLocker.class);
+    private final InsiderAccessEventReceiptRepository accessReceipts = mock(InsiderAccessEventReceiptRepository.class);
+    private final Set<Long> receivedAccessEventIds = new HashSet<>();
     private final InsiderDetectionService service = new InsiderDetectionService(
             alerts,
             evidence,
@@ -103,7 +108,8 @@ class InsiderDetectionServiceTests {
             scopeReader,
             locker,
             rulePolicies,
-            mock(LoginTrafficReader.class));
+            mock(LoginTrafficReader.class),
+            accessReceipts);
     // 규칙 켜짐 · 꺼짐 줄 (#685). 비어 있으면 모든 규칙이 켜진 것
     private final List<FdsRulePolicy> policyRows = new ArrayList<>();
 
@@ -117,6 +123,13 @@ class InsiderDetectionServiceTests {
 
     @BeforeEach
     void setUp() {
+        when(accessReceipts.existsByAccessEventId(anyLong()))
+                .thenAnswer(call -> receivedAccessEventIds.contains(call.<Long>getArgument(0)));
+        when(accessReceipts.save(any(InsiderAccessEventReceipt.class))).thenAnswer(call -> {
+            InsiderAccessEventReceipt receipt = call.getArgument(0);
+            receivedAccessEventIds.add(receipt.getAccessEventId());
+            return receipt;
+        });
         when(alerts.save(any())).thenAnswer(invocation -> {
             InsiderAlert alert = invocation.getArgument(0);
             ReflectionTestUtils.setField(alert, "id", 100L + savedAlerts.size());
@@ -312,6 +325,7 @@ class InsiderDetectionServiceTests {
         service.detectLoginUnderAttack(underAttack());
 
         Long alertId = savedAlerts.getFirst().getId();
+        verify(locker, never()).isLocked(STAFF);
         verify(locker).lockBySystem(STAFF, StaffLockReason.LOGIN_TAKEOVER_SUSPECTED, alertId);
     }
 
@@ -336,9 +350,9 @@ class InsiderDetectionServiceTests {
                         savedAlerts.getFirst().getId());
     }
 
-    // 처음과 마지막 사이에 합쳐졌던 로그인은 재전달돼도 최신 경보 요약과 기존 정지를 유지한다
+    // 처음과 마지막 사이에 합쳐졌던 로그인은 재전달돼도 최신 경보 요약을 유지한다
     @Test
-    void loginUnderAttack_whenMergedLoginIsRedelivered_preservesLatestAlertAndLock() {
+    void loginUnderAttack_whenMergedLoginIsRedelivered_preservesLatestAlert() {
         var open = InsiderAlert.open(
                 STAFF,
                 InsiderRule.INS_10,
@@ -350,7 +364,6 @@ class InsiderDetectionServiceTests {
         savedAlerts.add(open);
         loggedIn(T0, "새 브라우저");
         pastLogins(login(OTHER_LOGIN, T0.minusSeconds(30), "기존 브라우저"));
-        when(locker.isLocked(STAFF)).thenReturn(true);
 
         var listener = new StaffLoginUnderAttackListener(service);
         listener.on(underAttack());
@@ -358,7 +371,6 @@ class InsiderDetectionServiceTests {
         assertThat(savedAlerts).containsExactly(open);
         assertThat(open.getSummary()).isEqualTo("최근 공격");
         assertThat(open.getUpdatedAt()).isEqualTo(T0.plusSeconds(11));
-        verify(locker, never()).lockBySystem(anyLong(), any(), anyLong());
     }
 
     // 공격 중이어도 평소 브라우저로 들어온 진짜 직원을 높음으로 올리면 내보내기에서 정지된다 (#770)
@@ -692,6 +704,45 @@ class InsiderDetectionServiceTests {
         assertThat(savedEvidence)
                 .extracting(InsiderAlertEvidence::getAccessEventId)
                 .containsExactly(1L, 2L, 3L);
+    }
+
+    // 담당 범위가 바뀐 뒤 같은 접근 기록을 다시 받아도 기존 경보의 등급은 그대로다
+    @Test
+    void detect_whenSameAccessIsRedeliveredAfterScopeChange_preservesSeverity() {
+        given(listView(1L, 1L, "1:MINE", 3, T0));
+        for (int i = 1; i < 30; i++) {
+            given(listView(i + 1L, 1L, "1:C" + i, 3, T0.plusSeconds(i * 60L)));
+        }
+        var listener = new StaffAccessRecordedListener(service);
+        var event = records.getLast();
+        listener.on(event);
+        when(scopeReader.findScope(eq(STAFF), any())).thenReturn(new StaffCaseScope(Set.of(), Set.of()));
+
+        listener.on(event);
+
+        assertThat(savedAlerts)
+                .singleElement()
+                .extracting(InsiderAlert::getSeverity)
+                .isEqualTo(InsiderAlertSeverity.CAUTION);
+        verify(publisher, never()).publishEvent(any());
+    }
+
+    // 첫 평가에서 경보가 없었던 이벤트도 배정 변경 뒤 재평가하지 않는다
+    @Test
+    void detect_whenSameAccessPreviouslyMatchedNoRule_doesNotOpenAlert() {
+        given(listView(1L, 1L, "1:MINE", 3, T0));
+        for (int i = 1; i < 10; i++) {
+            given(listView(i + 1L, 1L, "1:C" + i, 3, T0.plusSeconds(i * 60L)));
+        }
+        var event = records.getLast();
+        service.detect(event);
+        assertThat(savedAlerts).isEmpty();
+        when(scopeReader.findScope(eq(STAFF), any())).thenReturn(new StaffCaseScope(Set.of(), Set.of()));
+
+        service.detect(event);
+
+        assertThat(savedAlerts).isEmpty();
+        assertThat(receivedAccessEventIds).containsExactly(event.eventId());
     }
 
     // 같은 직원 · 규칙 경보가 새 줄로 쌓이면 관리자 화면이 도배되고 사건도 여러 개 생긴다

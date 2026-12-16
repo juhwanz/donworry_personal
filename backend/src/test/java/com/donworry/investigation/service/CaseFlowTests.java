@@ -289,19 +289,31 @@ class CaseFlowTests {
     void receive_samePaymentTwice_linksOnce() {
         var event = new PaymentHeld(System.nanoTime(), 1L, customer(), 100_000L, "AUTH", 1L, Instant.now());
         transactions.executeWithoutResult(status -> events.publishEvent(event));
-        var link = await().until(() -> casePaymentRepository.findByPaymentId(event.paymentId()), Optional::isPresent)
-                .orElseThrow();
+        await().untilAsserted(() ->
+                assertThat(completedHeldPublications(event.paymentId())).isEqualTo(1));
+        var link = casePaymentRepository.findByPaymentId(event.paymentId()).orElseThrow();
 
-        transactions.executeWithoutResult(status -> events.publishEvent(event));
-        await().untilAsserted(() -> assertThat(
-                        jdbc.queryForObject("""
-                SELECT COUNT(*) FROM EVENT_PUBLICATION WHERE EVENT_TYPE = ?
-                  AND JSON_VALUE(SERIALIZED_EVENT, '$.paymentId') = ? AND COMPLETION_DATE IS NOT NULL
-                """, Long.class, PaymentHeld.class.getName(), event.paymentId()))
-                .isEqualTo(2));
+        var replay = new PaymentHeld(
+                event.paymentId(),
+                event.merchantId(),
+                event.customerRef(),
+                event.amount(),
+                event.authorizationRef(),
+                event.evaluationId(),
+                event.heldAt());
+        transactions.executeWithoutResult(status -> events.publishEvent(replay));
+        await().untilAsserted(() ->
+                assertThat(completedHeldPublications(event.paymentId())).isEqualTo(2));
         assertThat(casePaymentRepository.findBySecurityCaseIdOrderByLinkedAtAsc(
                         link.getSecurityCase().getId()))
                 .hasSize(1);
+    }
+
+    private long completedHeldPublications(Long paymentId) {
+        return jdbc.queryForObject("""
+                SELECT COUNT(*) FROM EVENT_PUBLICATION WHERE EVENT_TYPE = ?
+                  AND JSON_VALUE(SERIALIZED_EVENT, '$.paymentId') = ? AND COMPLETION_DATE IS NOT NULL
+                """, Long.class, PaymentHeld.class.getName(), paymentId);
     }
 
     // 같은 증거 버전으로 두 발행을 처리해도 보고서가 한 판만 생긴다
