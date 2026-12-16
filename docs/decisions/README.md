@@ -26,6 +26,8 @@
 
 ## 목록
 
+개인 저장소 #24: [0090 미완료 모듈 이벤트 공통 재전송](0090-event-publication-redelivery.md) — 채택.
+
 개인 저장소 #23: [0089 직원 접근 이벤트 처리 기록](0089-staff-access-event-receipts.md) — 채택.
 
 개인 저장소 #13: [0088 로컬 결제 모니터링](0088-local-payment-monitoring.md) — 제안, 부하 기준선 측정 준비.

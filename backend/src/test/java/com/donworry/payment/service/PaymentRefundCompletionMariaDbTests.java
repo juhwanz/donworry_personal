@@ -8,6 +8,7 @@ import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
+import com.donworry.EventPublicationRedelivery;
 import com.donworry.MariaDbTestContainerConfig;
 import com.donworry.payment.entity.Payment;
 import com.donworry.payment.repository.PaymentRepository;
@@ -49,7 +50,7 @@ class PaymentRefundCompletionMariaDbTests {
     PaymentCancellationAdmissionService customers;
 
     @Autowired
-    PaymentRefundRedeliveryScheduler redelivery;
+    EventPublicationRedelivery redelivery;
 
     @Autowired
     PaymentRepository payments;
@@ -114,7 +115,7 @@ class PaymentRefundCompletionMariaDbTests {
 
     // P6 저장이 실패해 FAILED로 남은 발행은 스케줄러가 다시 보내고, 고객 환불은 한 번만 실행한다
     @Test
-    void run_whenReceiptFailed_redeliversWithoutRefundingAgain() {
+    void run_whenReceiptFailed_redeliversWithoutRefundingAgain() throws InterruptedException {
         long merchant = merchant();
         var payment = captured(merchant, 10000);
         doThrow(new IllegalStateException("test receipt failure"))
@@ -140,7 +141,7 @@ class PaymentRefundCompletionMariaDbTests {
         assertThat(adjustments.findByCancellationId(result.cancellationId())).isEmpty();
         reset(adjustments);
 
-        redelivery.run();
+        redelivery.retryRefund();
 
         delivered(publication);
         assertThat(adjustments.findByCancellationId(result.cancellationId())).isPresent();
