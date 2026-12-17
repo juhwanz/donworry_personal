@@ -45,7 +45,7 @@ import org.springframework.transaction.annotation.Transactional;
 // 판정은 관리자가 한다. 보고서는 추천하지 않고, 사건 · 정지 상태를 바꾸는 호출을 하지 않는다 (AGENTS.md 6절)
 // generate는 트랜잭션 밖에서 돈다(InsiderReportListener · InsiderReportBackfill)
 // 사실 읽기가 실패하면 판을 남기지 않고 예외로 끝낸다 (#702) — 실패 판은 같은 계기를 막아 영영 다시 만들지 못했다.
-// 알림은 event_publication에 실패로 남아 InsiderReportRedeliveryScheduler가 다시 보내고, 그래도 빠지면 다음 서버 시작 때 백필이 채운다
+// 알림은 event_publication에 실패로 남아 공통 이벤트 재전송가 다시 보내고, 그래도 빠지면 다음 서버 시작 때 백필이 채운다
 @Slf4j
 @Service
 @RequiredArgsConstructor

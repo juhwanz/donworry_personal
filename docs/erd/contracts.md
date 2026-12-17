@@ -285,7 +285,7 @@ SQL 근거: [사건 담당 ALTER·배정 잠금](../../backend/src/main/resource
 
 [승인·도입 기록](history.md#675-p4-내부자-사건-해제-검토-보고서-2026-11-08).
 
-근거: [생성 SQL](../../backend/src/main/resources/db/migration/V20261108_134720__create_ai_insider_reports.sql), [커밋 후 수신](../../backend/src/main/java/com/donworry/investigation/report/service/InsiderReportListener.java), [사실 집계](../../backend/src/main/java/com/donworry/investigation/report/service/InsiderReportService.java), [실패 다시 보내기](../../backend/src/main/java/com/donworry/investigation/report/service/InsiderReportRedeliveryScheduler.java).
+근거: [생성 SQL](../../backend/src/main/resources/db/migration/V20261108_134720__create_ai_insider_reports.sql), [커밋 후 수신](../../backend/src/main/java/com/donworry/investigation/report/service/InsiderReportListener.java), [사실 집계](../../backend/src/main/java/com/donworry/investigation/report/service/InsiderReportService.java), [실패 다시 보내기](../decisions/0090-event-publication-redelivery.md).
 
 P4 소유다. `insider_case_id`는 P3 `insider_cases`, `trigger_alert_id`는 P2 `insider_alerts`의 논리 참조(FK 없음, [5절](README.md#5-모듈-간-참조-규칙) P3 ↔ P4 예외와 같은 방식)다.
 사건이 열리거나 내보내기 차단(`InsiderRule.INS_05`, 기준 커밋의 표시 코드 `SEC-INS-05`) 경보가 붙은 것이 커밋된 뒤 코드가 사실을 세어 판을 쌓는다. 보고서 실패는 사건 · 정지 상태를 바꾸지 않는다.

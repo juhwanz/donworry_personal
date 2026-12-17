@@ -184,10 +184,9 @@ HELD 고객 취소의 P3 연결 대기와 별도로 조사할 수 있다. 이번
 P6(민정님) 회신(2026-11-06): P6 수신·지급 전 제외(#488)·지급 후 회수(#493)가 반영돼 P5 운영 발행 어댑터만 등록하면 연결된다. 켜는 순서는 P6 수신을 먼저 켜거나 같은 배포에서 함께 켠다.
 
 - `PaymentRefundEventPublisher`: `payment.refund-completion.enabled=true`일 때만 `PaymentRefundCompletion`을 등록해 `PaymentRefundSucceeded`를 발행한다. 꺼져 있으면 기존처럼 CAPTURED 고객 취소가 503 `CANCELLATION_NOT_READY`다.
-- `PaymentRefundRedeliveryScheduler`: 같은 플래그로 켜진다. `PaymentRefundSucceeded` 발행 중 `FAILED`·미완료인 것만 `IncompleteEventPublications`로 다시 보낸다.
-  - 앱 전체 재발행 정책은 아직 정하지 않았으므로([modulith 04](../modulith/04-dependency-and-events.md)) 이 이벤트로 범위를 좁혔다.
+- 환불 성공 재전송은 같은 플래그로 켜진다. [공통 재전송 정책](../decisions/0090-event-publication-redelivery.md)에 따라 기동 시 이전 프로세스의 미완료 발행을 복구하고, 가동 중에는 `FAILED` 기록을 다시 보낸다.
   - 같은 성공 결과를 다시 보낼 뿐 환불 실행기는 다시 호출하지 않는다. P6는 `cancellationId`로 한 번만 반영한다.
-  - `PROCESSING`은 중단으로 단정하지 않고 둔다. 시도 횟수(`COMPLETION_ATTEMPTS`)가 상한에 닿은 `FAILED`는 ERROR 로그를 남기고 사람이 확인한다.
+  - 가동 중 `PROCESSING`은 그대로 둔다. 시도 횟수(`COMPLETION_ATTEMPTS`)가 상한에 닿은 `FAILED`는 ERROR 로그를 남기고 사람이 확인한다.
   - 설정: `payment.refund-completion.redelivery-delay`(기본 `PT5M`, 첫 실행도 같은 간격 뒤), `payment.refund-completion.redelivery-max-attempts`(기본 10).
 - 7절의 "재전달 수단·담당은 P6와 확정한다"에 대해 P5 쪽 수단을 제안한 것이다. P6 확인 전에는 운영에서 켜지 않는다.
 

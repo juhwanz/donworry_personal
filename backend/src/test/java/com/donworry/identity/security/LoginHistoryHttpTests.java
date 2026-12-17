@@ -2,7 +2,6 @@ package com.donworry.identity.security;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
-import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.*;
 
 import com.donworry.MariaDbTestContainerConfig;
@@ -75,7 +74,7 @@ class LoginHistoryHttpTests {
     @MockitoSpyBean(name = "securityContextRepository")
     org.springframework.security.web.context.SecurityContextRepository contexts;
 
-    @MockitoBean(name = "identityClock")
+    @MockitoSpyBean(name = "identityClock")
     Clock clock;
 
     private final Instant start = Instant.parse("2026-10-25T03:00:00.123456Z");
@@ -87,7 +86,7 @@ class LoginHistoryHttpTests {
     @BeforeEach
     void setUp() {
         time.set(start);
-        given(clock.instant()).willAnswer(i -> time.get());
+        doAnswer(invocation -> time.get()).when(clock).instant();
         loginId = "history_" + UUID.randomUUID().toString().replace("-", "");
         userId = account(loginId);
     }

@@ -9,7 +9,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionalEventListener;
 
 // P3 저장이 커밋된 뒤에만 다른 담당(P4 보고서 · P5 금융 조치)을 부른다 (02-code 4절)
-// 실패하면 EVENT_PUBLICATION에 미완료로 남는다. 자동 재발행은 이벤트 공통 설정 작업에서 정한다
+// 실패하면 EVENT_PUBLICATION에 미완료로 남는다. 재전송은 ADR-0090의 공통 정책이 맡는다
 @Slf4j
 @Component
 @RequiredArgsConstructor

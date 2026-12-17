@@ -5,6 +5,7 @@ import static org.awaitility.Awaitility.await;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.reset;
 
+import com.donworry.EventPublicationRedelivery;
 import com.donworry.MariaDbTestContainerConfig;
 import com.donworry.investigation.repository.InsiderCaseAlertRepository;
 import com.donworry.investigation.service.InsiderCaseChanged;
@@ -27,7 +28,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 // 해제 검토 보고서 사실 읽기가 순간 실패한 뒤 재전달로 판이 만들어지는지 실제 event_publication으로 확인한다 (#702)
-// 스케줄러가 저절로 돌지 않게 간격을 길게 두고 run()을 직접 부른다 (PaymentRefundCompletionMariaDbTests와 같은 방식)
+// 스케줄러가 저절로 돌지 않게 간격을 길게 두고 재전송 메서드를 직접 부른다 (PaymentRefundCompletionMariaDbTests와 같은 방식)
 @Tag("mariadb")
 @SpringBootTest(properties = "donworry.insider-report.redelivery-delay=PT1H")
 @Import(MariaDbTestContainerConfig.class)
@@ -35,7 +36,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 class InsiderReportRedeliveryMariaDbTests {
 
     @Autowired
-    InsiderReportRedeliveryScheduler redelivery;
+    EventPublicationRedelivery redelivery;
 
     @Autowired
     ApplicationEventPublisher events;
@@ -66,7 +67,7 @@ class InsiderReportRedeliveryMariaDbTests {
 
     // 사실 읽기가 실패하면 판 없이 발행이 FAILED로 남고, 재전달 뒤에는 정상 판 하나만 생긴다 — 실패 판이 계기를 막지 않는다
     @Test
-    void insiderReportRedelivery_afterTransientFailure_savesSingleSucceededVersion() {
+    void insiderReportRedelivery_afterTransientFailure_savesSingleSucceededVersion() throws InterruptedException {
         long alertId = openCase();
         doThrow(new QueryTimeoutException("test transient read failure"))
                 .when(links)
@@ -84,7 +85,7 @@ class InsiderReportRedeliveryMariaDbTests {
         assertThat(reports()).isEmpty();
         reset(links);
 
-        redelivery.run();
+        redelivery.retryInsiderReport();
 
         await().atMost(Duration.ofSeconds(15))
                 .untilAsserted(
