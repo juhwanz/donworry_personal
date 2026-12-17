@@ -65,6 +65,7 @@ k6는 요청 시작 889건과 응답 기록 592건을 남겼다. 응답 기록�
 같은 백엔드 `f0b36e84`와 새 시험 DB로 실행했다. 이전 도구가 동시 제출의 일부 HTTP 오류와 결제창 재제출 오류를 실패로 처리하지 않는 문제를 회귀 검사로 재현했다. 변경 후에는 각 요청의 응답을 확인하고, 예상 밖 HTTP 응답과 연결 오류에서 실행이 실패한다.
 
 - 기본 HikariCP 풀 한도 10에서 동일 키 서명 결제 12건 중 `500 PAYMENT_INTERNAL_ERROR` 11건과 `503 PAYMENT_PROCESSING_UNAVAILABLE` 1건을 받았다. 풀의 연결 10개가 모두 사용 중인 상태에서 연결 획득이 30초 만에 실패한 로그를 확인했다. 검증 도구는 HTTP 500으로 실패했다. 이 주문은 DB에 `PENDING` 한 건으로 남았다.
+- 같은 실행 로그에서 `uk_payment_orders_merchant_order`에 대한 동시 INSERT 충돌 직후 연결 획득 대기가 나타났다. `PaymentRequestAdmissionService`는 해당 제약 충돌을 새 트랜잭션으로 재시도한다. `PaymentHttpExceptionHandler`는 `DataAccessException`을 503으로 처리하고 그 외 예상 밖 예외는 500으로 처리한다. 보존 로그에는 요청별 예외 스택과 연결 점유 위치가 없어 11건이 500으로 분류된 경로와 연결을 오래 쥔 트랜잭션은 추가 확인이 필요하다.
 - 같은 시나리오를 시험 앱의 풀 한도 24로 실행했을 때는 서명 결제 12건이 모두 `202`, 결제창 8건은 `200` 1건과 `503 PAYMENT_PROCESSING_UNAVAILABLE` 7건이었다. 두 경로 모두 결제·매입·정산 예정이 한 건씩이었다. 결제창의 재제출 두 차례가 통과했고 수신기에 최종 웹훅이 한 번 도착했다.
 - 최초 평가만 `ERROR`인 결제 5는 재평가에서 `ALLOW`와 `COMPLETED`를 반환했고 최종 `CAPTURED`에 도달했다. DB에는 최초 `ERROR`와 재평가 `ALLOW`가 각 1건, 매입과 정산 예정도 각 1건이었다. 재평가도 `ERROR`를 낸 결제 4는 `MANUAL_REVIEW`와 `PENDING`에 머물렀다.
 - 기본 풀 한도에서 `RECEIVED`(결제 6)와 `EVALUATED`(결제 7)에 각각 중단점을 걸고 강제 종료했다. 재시작 후 두 결제 모두 승인 참조와 이벤트 기록 없이 `PENDING`이었다. 최초 본문과 멱등 키로 다시 제출하자 같은 결제 ID가 `CAPTURED`에 도달했다. 각 결제의 평가·매입·정산 예정은 한 건씩이었다. 확인 범위는 단계별 대표 주문 한 건의 재요청이다.
@@ -108,3 +109,50 @@ k6는 요청 시작 889건과 응답 기록 592건을 남겼다. 응답 기록�
 ### 재전송 중 다시 강제 종료
 
 매입 요청 리스너 진입에서 첫 프로세스를 종료하니 `CaptureRequested`가 `PROCESSING`·시도 1회였다. 두 번째 프로세스는 같은 발행을 `RESUBMITTED`로 바꾼 직후, 리스너를 부르기 전에 강제 종료했다. 장부에 `RESUBMITTED`·시도 2회가 남았다. 세 번째 프로세스에서 그 발행은 시도 3회로 `COMPLETED`가 됐고, 후속 `CaptureCompleted`도 완료됐다. 결제는 `CAPTURED`였고 매입·정산 예정은 각 1건이었다.
+
+## #29 최종 코드 재측정 (2026-12-17)
+
+[PR #29](https://github.com/juhwanz/donworry_personal/pull/29)의 최종 커밋 `6937e541`에서 빌드한 JAR로 초당 100건·20초 부하를 보내고 시작 9초 뒤 백엔드를 강제 종료했다. 이 커밋의 파일 트리는 `dev` 병합 커밋 `37f4eee7`과 같다. 실행 ID는 `0d0b686c0ff658cdca377a47b245128a`이고, JAR의 SHA-256은 `f302cfb4a1d0e9b86886d46b4617e6ef9969e0923c41b806260528d97ff248bf`다.
+
+| 이벤트 · 강제 종료 시 상태 | 변경 전 종료 직후 | 변경 전 재기동 8초 뒤 | 최종 코드 종료 직후 | 최종 코드 재기동 8초 뒤 |
+| --- | ---: | ---: | ---: | ---: |
+| `CaptureRequested` · `PUBLISHED` | 510 | 510 | 424 | 0 |
+| `CaptureRequested` · `PROCESSING` | 4 | 4 | 5 | 0 |
+| `CaptureCompleted` · `PUBLISHED` | 65 | 65 | 52 | 0 |
+| 합계 | 579 | 579 | 481 | **0** |
+
+- 장부에서 이전 프로세스의 미완료 481건을 분류한 뒤 약 6.2초 만에 마지막 재전송 완료가 기록됐다. HTTP 기동 8초·13초 뒤 미완료 이벤트는 모두 0건이었다.
+- 결제 569건 중 `CAPTURED`는 종료 직후 16건에서 재기동 뒤 496건이 됐다. 주문 참조·매입·정산 중복, `CAPTURED` 결제의 매입·정산 누락, 금액 불일치는 각각 0건이었다.
+- 승인 참조와 재전송할 이벤트가 없는 미승인 `PENDING` 73건은 8초·13초 조회에서 그대로였다. `RECEIVED` 57건과 `EVALUATED` 16건의 자동 재개는 [#30](https://github.com/juhwanz/donworry_personal/issues/30)에서 추적한다.
+
+### 최종 JAR 추가 강제 종료 시험
+
+같은 JAR과 부하 조건으로 새 시험 DB에서 9초 시점에 다시 강제 종료했다. 실행 ID는 `f885f6ec31abdbecf7364244aecfc7d9`다. k6가 시작한 요청 884건 중 HTTP `202` 608건, `503` 26건, HTTP 응답 없이 종료된 표본 2건을 기록했다. 나머지 요청은 응답 기록 전에 실행이 종료됐다.
+
+| 이벤트 · 강제 종료 시 상태 | 종료 직후 | 재기동 8초 뒤 | 재기동 13초 뒤 |
+| --- | ---: | ---: | ---: |
+| `CaptureRequested` · `PUBLISHED` | 524 | 0 | 0 |
+| `CaptureRequested` · `PROCESSING` | 5 | 0 | 0 |
+| `CaptureCompleted` · `PUBLISHED` | 67 | 0 | 0 |
+| `CaptureCompleted` · `PROCESSING` | 2 | 0 | 0 |
+| 합계 | 598 | **0** | **0** |
+
+598건은 분류를 마친 시점부터 약 4.4초 뒤에 모두 완료됐다. 결제 705건 중 `CAPTURED`는 27건에서 622건이 됐다. 주문 참조·매입·정산 중복, `CAPTURED` 결제의 매입·정산 누락, 금액 불일치는 각각 0건이었다. 승인 참조가 없는 `PENDING` 83건(`RECEIVED` 66건, `EVALUATED` 17건)은 재기동 뒤에도 대기했다.
+
+같은 JAR을 `jdb`로 중단하는 7개 시험에서도 강제 종료 직후 생긴 미완료 장부 행이 재기동 뒤 모두 해소됐다. 고정 문장 보고서는 사건마다 v1 한 건이 `SUCCEEDED`였다.
+
+| 중단 지점 | 종료 직후 미완료 | 재기동 뒤 미완료 | 확인한 업무 결과 |
+| --- | ---: | ---: | --- |
+| 매입 요청 | 1 | 0 | `CAPTURED`, 매입·정산 예정 각 1건 |
+| 매입 완료 | 1 | 0 | `CAPTURED`, 기존 매입·정산 예정 각 1건 |
+| 보류 사건 생성 전 | 1 | 0 | 사건 1건, 보고서 v1 `SUCCEEDED` |
+| 사건 생성 뒤 보고서 요청 전 | 2 | 0 | 기존 사건 1건, 보고서 v1 `SUCCEEDED` |
+| 보고서 행 저장 뒤 본문 생성 전 | 2 | 0 | 같은 보고서 ID·v1에서 `PENDING` → `SUCCEEDED` |
+| 직원 승인 판정 뒤 매입 호출 전 | 1 | 0 | 판정·인계 각 1건, `CAPTURE/ACCEPTED`, `CAPTURED`, 매입·정산 예정 각 1건 |
+| 직원 취소 판정 뒤 승인 취소 호출 전 | 1 | 0 | 판정·인계 각 1건, `VOID/ACCEPTED`, `VOIDED`, 매입·정산 예정 0건 |
+
+### 기본 DB 풀에서 동일 키 요청 재시험
+
+같은 `6937e541` JAR과 1차 `f0b36e84`에 사용한 보존 JAR로 각각 확인했다. 각 JAR에서 격리된 새 MariaDB 11.8.9와 기본 HikariCP 풀 한도 10으로 서명 결제 12건을 동시에 제출했다. 묶음마다 새 주문과 멱등 키를 사용했다. 두 JAR에서 모두 첫 묶음은 12건 모두 `202`였고, 둘째와 셋째는 각각 `202` 1건과 `503 PAYMENT_PROCESSING_UNAVAILABLE` 11건이었다. 각 실행에서 세 주문 모두 `CAPTURED`에 도달했고 결제·매입·정산 예정은 주문마다 한 건씩이었다.
+
+각 JAR의 예외 처리 로그에 `fds_evaluations` INSERT 교착으로 인한 `CannotAcquireLockException` 21건과, 같은 고객의 평가 이력에 대한 `SELECT … FOR UPDATE`에서 조회 후 레코드가 변경돼 발생한 `JpaSystemException` 1건이 기록됐다. 두 예외 모두 `DataAccessException` 처리 경로에서 503을 반환했다. 이 실행에서 연결 획득 시간 초과와 HTTP 500은 관찰되지 않았다. FDS 평가 경합과 1차 연결 고갈의 원인·수정 범위는 [#31](https://github.com/juhwanz/donworry_personal/issues/31)에서 추적한다.

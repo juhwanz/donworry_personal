@@ -280,7 +280,7 @@ CakeShop의 상품 → 주문서 → 돈워리 안전결제 → 모의 카드 �
 
 ## 결제 중복·FDS·서버 재시작
 
-[#22 1차 검증](https://github.com/juhwanz/donworry_personal/issues/22)의 [측정 결과](payment-failure-2026-12-15.md)에 대응하는 절차다. [결제창 전용 환경](#전용-환경-기동)처럼 새 MariaDB 볼륨과 시험 가맹점 키를 준비하고, 백엔드는 `127.0.0.1:18082`, 웹훅 수신기는 `127.0.0.1:18083`에 띄운다. 합성 계정과 시험 키를 사용한다.
+[#22](https://github.com/juhwanz/donworry_personal/issues/22)의 [기준선과 재측정 결과](payment-failure-2026-12-15.md)에 대응하는 절차다. [결제창 전용 환경](#전용-환경-기동)처럼 새 MariaDB 볼륨과 시험 가맹점 키를 준비하고, 백엔드는 `127.0.0.1:18082`, 웹훅 수신기는 `127.0.0.1:18083`에 띄운다. 합성 계정과 시험 키를 사용한다.
 
 ### 중복·FDS·직원 판정
 
@@ -304,6 +304,8 @@ python3 ops/load-test/payment-failure-check.py fds --run "$run_id"
 ```
 
 중복 요청은 각 경로의 정상 응답과 `503 PAYMENT_PROCESSING_UNAVAILABLE`을 집계한다. 그 밖의 응답과 연결 오류는 실패로 처리한다. 결제창은 동시 제출 직후와 매입이 끝난 뒤 새로고침한 상태에서 각각 다시 제출해 상태를 확인한다.
+
+기본 DB 풀에서 서명 결제 동시 요청의 예외를 대조할 때는 풀 설정을 그대로 두고 매 묶음에 새 `--run`을 지정한다. 시험 앱에 `--logging.level.org.springframework.web.servlet.mvc.method.annotation.ExceptionHandlerExceptionResolver=DEBUG`를 추가하면 응답을 반환한 예외 처리 메서드와 예외 타입을 확인할 수 있다. 응답 분포를 기록한 뒤 주문별 결제·매입·정산 예정 건수를 아래 SQL로 대조한다. 동일 키 요청에서 확인한 FDS 교착과 1차 DB 풀 고갈은 [#31](https://github.com/juhwanz/donworry_personal/issues/31)에서 추적한다.
 
 결제와 결제창의 결과 조회는 HTTP `200`인 `PENDING`에서만 반복한다. 조회 중 HTTP 오류나 예상과 다른 최종 상태를 만나면 실패로 처리한다. 각 조회에 남은 대기 시간만 사용해 최대 20초 동안 확인한다.
 
