@@ -410,11 +410,14 @@ UNIQUE(merchant_id, order_ref), 요청행 복합 FK를 위한 UNIQUE(payment_ord
 | evaluation_error_code | VARCHAR(100) NULL | P2 ERROR 코드, 외부 거절 코드와 별개 |
 | evaluated_at | DATETIME(6) NULL | P2 응답 시각 |
 | created_at | DATETIME(6) NOT NULL | 시도 저장 시각, payments.created_at과 동일 |
+| auto_recovery_attempts | INT NOT NULL DEFAULT 0 | 서버가 시작한 자동 복구 횟수. 같은 키 POST는 이 횟수에 포함하지 않는다 |
+| auto_recovery_next_attempt_at | DATETIME(6) NULL | 다음 자동 복구가 가능한 시각. 시도 이력이 있고 값이 비어 있으면 자동 복구가 중단된 상태다 |
 
 - UNIQUE(merchant_id, idempotency_key), UNIQUE(payment_order_id, attempt_no), UNIQUE(payment_id), UNIQUE(evaluation_request_id).
 - 복합 FK(payment_order_id, merchant_id) → payment_orders(payment_order_id, merchant_id); FK(payment_id) → payments(payment_id). 같은 P5 소유, 삭제 연쇄 없음.
 - CHECK: attempt_no >0, processing_stage 허용값. RECEIVED는 평가 필드 전부 NULL. EVALUATED/AUTHORIZED는 양수 evaluation_id·evaluated_at·ALLOW/REVIEW/DENY·0 이상 점수 필수, 오류 NULL. NEEDS_REVIEW는 양수 evaluation_id·evaluated_at·ERROR·비어 있지 않은 오류 필수, 점수 NULL.
 - AUTHORIZED는 초기 승인 판단이 끝났다는 내부 단계다. 결제 최종 성공이 아니며 DENIED/DECLINED도 포함한다. 실제 상태는 payments에서 읽는다.
+- 자동 복구 후보 인덱스는 `processing_stage, created_at, request_id` 순서다. 시도 횟수와 다음 시각은 같은 행에서 갱신한다. [ADR-0091](../decisions/0091-payment-request-auto-recovery.md)
 - payment와 주문의 가맹점·주문번호·금액·고객 일치는 같은 트랜잭션의 저장 서비스와 테스트로 보장한다. 행 CHECK로 타 테이블 일치까지 보장한다고 주장하지 않는다.
 - 요청 재전송 내용은 주문 불변 필드 · FDS 식별자와 키로 대조한다. 요청 raw JSON·API Key·카드 원문은 저장하지 않는다. FDS 식별자 6개(`V20261029_141011`, #325)는 P2 평가 · 재평가 입력을 다시 만들기 위해 시도 단위로 저장하며 모두 NULL 허용이다. 카드는 토큰과 마스킹 표시값만 저장한다. 평가 응답 사본은 재개에 필요한 최소 6필드이며 룰·보고서 사본은 두지 않는다.
 

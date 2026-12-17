@@ -8,6 +8,7 @@ import com.donworry.payment.entity.*;
 import com.donworry.payment.repository.*;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.*;
 import org.junit.jupiter.api.Tag;
@@ -15,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 @Tag("mariadb")
@@ -32,6 +34,9 @@ class PaymentRequestRealFlowMariaDbTests {
 
     @Autowired
     PaymentEvaluationService evaluation;
+
+    @Autowired
+    PaymentRequestRecovery recovery;
 
     @Autowired
     PaymentRepository payments;
@@ -90,6 +95,137 @@ class PaymentRequestRealFlowMariaDbTests {
                 .isEqualTo(payments.findById(id).orElseThrow().getMerchantId());
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM captures WHERE payment_id=?", Long.class, id))
                 .isEqualTo(1);
+    }
+
+    private long recoverablePayment(PaymentRequestCommand command) {
+        long id = admission.admit(command).paymentId();
+        jdbc.update(
+                "UPDATE payment_requests SET created_at = UTC_TIMESTAMP(6) - INTERVAL 20 SECOND WHERE payment_id=?",
+                id);
+        return id;
+    }
+
+    private void assertRecoveryCompleted(long id) {
+        completed(id);
+        assertThat(payments.findById(id).orElseThrow().getAuthorizationRef()).isNotBlank();
+        assertThat(jdbc.queryForObject("""
+                SELECT COUNT(*) FROM settlements s JOIN captures c ON c.capture_id = s.capture_id
+                WHERE c.payment_id = ? AND s.status = 'SCHEDULED'
+                """, Long.class, id)).isEqualTo(1);
+    }
+
+    // RECEIVED에서 중단됐어도 이미 P2에 저장된 최초 UUID 평가를 이어서 쓴다.
+    @Test
+    void recover_afterFdsCommittedBeforePaymentSnapshot_reusesOriginalEvaluation() {
+        long id = recoverablePayment(command());
+        var input = processing.evaluationInput(id).orElseThrow();
+        var original = evaluation.evaluateObserved(input).evaluation();
+
+        recovery.recover(id);
+        recovery.recover(id);
+
+        assertRecoveryCompleted(id);
+        var stored = requests.findByPaymentId(id).orElseThrow();
+        assertThat(stored.getEvaluationRequestId()).isEqualTo(original.evaluationRequestId());
+        assertThat(stored.getEvaluationId()).isEqualTo(original.evaluationId());
+        assertThat(stored.getAutoRecoveryAttempts()).isEqualTo(1);
+    }
+
+    // EVALUATED에서 중단되면 저장된 평가로 승인부터 이어가고 다시 평가하지 않는다.
+    @Test
+    void recover_afterPaymentSnapshot_commitsAuthorizationAndCaptureOnce() {
+        long id = recoverablePayment(command());
+        var observed =
+                evaluation.evaluateObserved(processing.evaluationInput(id).orElseThrow());
+        processing.saveEvaluation(id, observed);
+
+        recovery.recover(id);
+        recovery.recover(id);
+
+        assertRecoveryCompleted(id);
+        assertThat(requests.findByPaymentId(id).orElseThrow().getEvaluationId())
+                .isEqualTo(observed.evaluation().evaluationId());
+    }
+
+    // 자동 재개와 같은 키 POST가 겹쳐도 기존 ID의 금융 기록이 한 건씩 남는다.
+    @Test
+    void recover_whenConcurrentWithSameKeyPost_preservesOriginalPayment() throws Exception {
+        var command = command();
+        long id = recoverablePayment(command);
+        var start = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var automatic = pool.submit(() -> {
+                start.await();
+                recovery.recover(id);
+                return null;
+            });
+            var sameKey = pool.submit(() -> {
+                start.await();
+                return flow.submit(command);
+            });
+            start.countDown();
+            assertThat(sameKey.get(20, TimeUnit.SECONDS).paymentId()).isEqualTo(id);
+            automatic.get(20, TimeUnit.SECONDS);
+        }
+        assertRecoveryCompleted(id);
+    }
+
+    // 횟수는 처리 전에 커밋되고, 대기 시간과 상한은 뒤따르는 실행에서도 적용된다.
+    @Test
+    void claimAutoRecovery_whenAttemptWasInterrupted_retainsCooldownAndLimit() {
+        long id = recoverablePayment(command());
+        assertThat(processing.claimAutoRecovery(id)).isEqualTo(1);
+        assertThat(processing.claimAutoRecovery(id)).isZero();
+        assertThat(requests.findByPaymentId(id).orElseThrow().getAutoRecoveryAttempts())
+                .isEqualTo(1);
+        for (int attempt = 2; attempt <= 3; attempt++) {
+            jdbc.update("""
+                    UPDATE payment_requests SET auto_recovery_next_attempt_at = UTC_TIMESTAMP(6)
+                    WHERE payment_id = ?
+                    """, id);
+            assertThat(processing.claimAutoRecovery(id)).isEqualTo(attempt);
+        }
+        jdbc.update(
+                "UPDATE payment_requests SET auto_recovery_next_attempt_at = UTC_TIMESTAMP(6) WHERE payment_id=?", id);
+        recovery.recover(id);
+        assertThat(requests.findByPaymentId(id).orElseThrow().getAutoRecoveryAttempts())
+                .isEqualTo(3);
+        assertThat(payments.findById(id).orElseThrow().getStatus()).isEqualTo(PaymentStatus.PENDING);
+    }
+
+    // 복구 후보 조회에서 오래되거나 직원 검토가 필요한 접수를 건너뛴다.
+    @Test
+    void recover_whenExpiredOrNeedsReview_preservesExistingStage() {
+        long expired = recoverablePayment(command());
+        jdbc.update(
+                "UPDATE payment_requests SET created_at = UTC_TIMESTAMP(6) - INTERVAL 11 MINUTE WHERE payment_id=?",
+                expired);
+        long review = recoverablePayment(command());
+        jdbc.update("""
+                UPDATE payment_requests SET processing_stage = 'NEEDS_REVIEW', evaluation_id = 1,
+                    evaluation_result = 'ERROR', evaluation_error_code = 'TEST', evaluated_at = UTC_TIMESTAMP(6)
+                WHERE payment_id = ?
+                """, review);
+        long eligible = recoverablePayment(command());
+        var now = Instant.now();
+        var candidates = requests.findAutoRecoveryCandidates(
+                List.of(PaymentProcessingStage.RECEIVED, PaymentProcessingStage.EVALUATED),
+                PaymentStatus.PENDING,
+                now.minus(PaymentRequestRecovery.MAX_AGE),
+                now.minus(PaymentRequestRecovery.ADMISSION_GRACE),
+                PaymentRequestRecovery.MAX_ATTEMPTS,
+                now,
+                PageRequest.of(0, 1000));
+        assertThat(candidates).contains(eligible).doesNotContain(expired, review);
+
+        for (long excluded : new long[] {expired, review}) {
+            recovery.recover(excluded);
+            assertThat(requests.findByPaymentId(excluded).orElseThrow().getAutoRecoveryAttempts())
+                    .isZero();
+            assertThat(payments.findById(excluded).orElseThrow().getStatus()).isEqualTo(PaymentStatus.PENDING);
+        }
+        recovery.recover(eligible);
+        assertRecoveryCompleted(eligible);
     }
 
     // P2 커밋 이후 P5 저장 전에 중단돼도 실제 P2의 같은 UUID 응답을 복원한다.

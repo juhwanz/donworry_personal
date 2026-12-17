@@ -162,6 +162,7 @@ erDiagram
 
 - [결제 세션 SQL](../../backend/src/main/resources/db/migration/V20261102_142818__create_payment_sessions.sql)의 `payment_id`는 NULL 허용·UNIQUE입니다. OPEN에는 결제가 없고 SUBMITTED에는 결제가 있어야 한다는 CHECK가 있습니다. [알림 ID ALTER](../../backend/src/main/resources/db/migration/V20261103_093050__add_payment_session_notify_event_id.sql)는 이 관계를 바꾸지 않습니다.
 - [결제 요청](../../backend/src/main/resources/db/migration/V20261025_210956__create_payment_requests_table.sql)의 주문 FK와 [취소 결과](../../backend/src/main/resources/db/migration/V20261031_183416__create_payment_cancellations.sql)의 요청 FK는 복합 키입니다. 컬럼별 별도 FK가 아닙니다.
+- 결제 요청의 자동 복구 횟수와 다음 시각은 같은 `payment_requests` 행에 저장합니다. [ADR-0091](../decisions/0091-payment-request-auto-recovery.md)
 - [FDS 복구](../../backend/src/main/resources/db/migration/V20261028_155021__create_payment_fds_recoveries_table.sql)는 `payment_id` UNIQUE로 결제당 최대 한 행입니다.
 
 ## P6 픽업·지출·정산

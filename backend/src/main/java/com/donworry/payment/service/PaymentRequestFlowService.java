@@ -18,12 +18,17 @@ public class PaymentRequestFlowService {
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public PaymentRequestAdmission submit(PaymentRequestCommand command) {
         var receipt = admission.admit(command);
-        var input = processing.evaluationInput(receipt.paymentId());
+        resume(receipt.paymentId());
+        return receipt;
+    }
+
+    void resume(Long paymentId) {
+        var input = processing.evaluationInput(paymentId);
         if (input.isPresent()) {
             // P5 저장 트랜잭션 종료 뒤 고정 UUID·저장 입력으로 P2를 호출한다.
             var result = evaluateWithRetry(input.get());
             // REQUIRES_NEW가 성공적으로 커밋된 뒤에만 보고한다. 보고 실패는 저장된 ERROR를 되돌리지 않는다.
-            var report = processing.saveEvaluation(receipt.paymentId(), result);
+            var report = processing.saveEvaluation(paymentId, result);
             report.ifPresent(value -> {
                 try {
                     failureReporter.report(value);
@@ -37,8 +42,7 @@ public class PaymentRequestFlowService {
                 }
             });
         }
-        processing.authorize(receipt.paymentId());
-        return receipt;
+        processing.authorize(paymentId);
     }
 
     private PaymentObservedEvaluation evaluateWithRetry(PaymentEvaluationInput input) {

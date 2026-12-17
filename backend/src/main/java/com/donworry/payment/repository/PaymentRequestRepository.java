@@ -1,7 +1,14 @@
 package com.donworry.payment.repository;
 
+import com.donworry.payment.entity.PaymentProcessingStage;
 import com.donworry.payment.entity.PaymentRequest;
+import com.donworry.payment.entity.PaymentStatus;
+import java.time.Instant;
+import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.Repository;
 
 public interface PaymentRequestRepository extends Repository<PaymentRequest, Long> {
@@ -27,6 +34,23 @@ public interface PaymentRequestRepository extends Repository<PaymentRequest, Lon
     Optional<PaymentRequest> findByMerchantIdAndIdempotencyKey(Long merchantId, java.util.UUID key);
 
     Optional<PaymentRequest> findByPaymentId(Long paymentId);
+
+    @Query("""
+            select r.paymentId from PaymentRequest r join Payment p on p.paymentId = r.paymentId
+            where r.processingStage in :stages and p.status = :status and p.authorizationRef is null
+                and r.createdAt > :oldest and r.createdAt <= :newest
+                and r.autoRecoveryAttempts < :maxAttempts
+                and (r.autoRecoveryAttempts = 0 or r.autoRecoveryNextAttemptAt <= :now)
+            order by r.createdAt, r.requestId
+            """)
+    List<Long> findAutoRecoveryCandidates(
+            Collection<PaymentProcessingStage> stages,
+            PaymentStatus status,
+            Instant oldest,
+            Instant newest,
+            int maxAttempts,
+            Instant now,
+            Pageable limit);
 
     Optional<PaymentRequest> findFirstByPaymentOrderIdOrderByAttemptNoDesc(Long paymentOrderId);
 

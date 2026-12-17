@@ -76,6 +76,12 @@ public class PaymentRequest {
     @Column(nullable = false, columnDefinition = "DATETIME(6)")
     private Instant createdAt;
 
+    @Column(nullable = false)
+    private int autoRecoveryAttempts;
+
+    @Column(columnDefinition = "DATETIME(6)")
+    private Instant autoRecoveryNextAttemptAt;
+
     @Builder(access = AccessLevel.PRIVATE)
     private PaymentRequest(
             Long paymentOrderId,
@@ -136,6 +142,25 @@ public class PaymentRequest {
 
     public PaymentRiskSignals riskSignals() {
         return new PaymentRiskSignals(deviceId, cardToken, cardDisplayLabel, ipCountryCode, ipAddress, buyerEmail);
+    }
+
+    public boolean canAutoRecover(Instant now, Instant oldest, Instant newest, int maxAttempts) {
+        return (processingStage == PaymentProcessingStage.RECEIVED
+                        || processingStage == PaymentProcessingStage.EVALUATED)
+                && createdAt.isAfter(oldest)
+                && !createdAt.isAfter(newest)
+                && autoRecoveryAttempts < maxAttempts
+                && (autoRecoveryAttempts == 0
+                        || (autoRecoveryNextAttemptAt != null && !autoRecoveryNextAttemptAt.isAfter(now)));
+    }
+
+    public int startAutoRecovery(Instant nextAttemptAt) {
+        autoRecoveryNextAttemptAt = PaymentStorageValues.micros(nextAttemptAt);
+        return ++autoRecoveryAttempts;
+    }
+
+    public void stopAutoRecovery(int attempt) {
+        if (autoRecoveryAttempts == attempt) autoRecoveryNextAttemptAt = null;
     }
 
     public Optional<PaymentEvaluationSnapshot> evaluationSnapshot() {

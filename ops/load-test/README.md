@@ -365,7 +365,7 @@ python3 ops/load-test/payment-failure-check.py interrupt-submit --run "$run_id" 
   --request-file "$request_dir/request.json"
 ```
 
-도구는 요청 본문과 멱등 키를 파일에 적은 뒤 시험 결제를 보낸다. 중단점에서 시험 백엔드를 강제 종료한다. 최초 HTTP 요청은 연결이 끊기고, 요청 파일은 재요청에 쓴다. DB에서 출력된 주문 참조의 결제 ID·`processing_stage`·미완료 이벤트 수를 확인한다. 서버를 다시 띄운 뒤 재요청 전에도 미승인 `PENDING`인지 대조하고, 아래 명령에 해당 결제 ID를 전달한다.
+도구는 요청 본문과 멱등 키를 파일에 적은 뒤 시험 결제를 보낸다. 중단점에서 시험 백엔드를 강제 종료한다. 최초 HTTP 요청은 연결이 끊기고, 요청 파일은 재요청에 쓴다. DB에서 출력된 주문 참조의 결제 ID·`processing_stage`·미완료 이벤트 수를 확인한다. 이 시험에서는 재기동할 때도 예약 작업을 끈다. 재요청 전의 미승인 `PENDING`을 대조하고, 아래 명령에 해당 결제 ID를 전달한다.
 
 ```bash
 python3 ops/load-test/payment-failure-check.py retry --request-file "$request_dir/request.json" \
@@ -373,6 +373,46 @@ python3 ops/load-test/payment-failure-check.py retry --request-file "$request_di
 ```
 
 도구는 재요청 전 주문 참조와 미승인 `PENDING` 상태를 확인하고, 기존 본문과 키로 동일 결제 ID가 반환돼 `CAPTURED`가 될 때까지 조회한다. 아래 SQL로 평가·매입·정산 예정이 각각 한 행인지 확인한다.
+
+### 미승인 결제 자동 재개 시험
+
+[#30](https://github.com/juhwanz/donworry_personal/issues/30)의 두 중단 지점을 검증할 때는 테스트 백엔드를 예약 작업이 꺼진 상태에서 각각 다음 위치에 멈춘다. 줄 번호는 빌드에 사용한 `PaymentRequestFlowService.java`에서 확인한다.
+
+| 중단 단계 | 멈추는 위치 |
+| --- | --- |
+| `RECEIVED` | `submit`의 `admission.admit` 반환 직후, `resume` 호출 전 |
+| `EVALUATED` | `resume`의 평가 저장 완료 후, `processing.authorize` 호출 전 |
+
+각 단계에서 `interrupt-submit`으로 새 결제를 보내고, 시험 백엔드를 강제 종료한다. 아래 쿼리로 원래 결제 ID, 최초 평가 UUID, 요청 단계, 미승인 `PENDING` 상태를 기록한다. 이어서 같은 DB를 사용해 예약 작업을 켜고 백엔드를 다시 띄운다. 가맹점 POST 재전송 없이 기존 결제가 `CAPTURED`에 도달하고 승인·평가·매입·정산 예정이 한 건씩인지 쿼리를 다시 실행해 확인한다.
+
+```sql
+SET @payment_id = 1;
+SELECT r.payment_id, r.processing_stage, p.status, r.evaluation_request_id,
+       r.evaluation_id, r.auto_recovery_attempts,
+       p.authorization_ref IS NOT NULL AS authorized,
+       (SELECT COUNT(*) FROM fds_evaluations f WHERE f.payment_id = p.payment_id) AS evaluations,
+       (SELECT COUNT(*) FROM captures c WHERE c.payment_id = p.payment_id) AS captures,
+       (SELECT COUNT(*) FROM settlements s
+        WHERE s.payment_id = p.payment_id AND s.status = 'SCHEDULED') AS scheduled_settlements
+FROM payment_requests r
+JOIN payments p ON p.payment_id = r.payment_id
+WHERE p.payment_id = @payment_id;
+```
+
+자동 처리가 중단된 미승인 요청은 다음 쿼리로 확인한다. 시도 횟수는 가맹점 POST와 별개다.
+
+```sql
+SELECT p.payment_id, r.processing_stage, r.created_at,
+       r.auto_recovery_attempts, r.auto_recovery_next_attempt_at
+FROM payment_requests r
+JOIN payments p ON p.payment_id = r.payment_id
+WHERE p.status = 'PENDING' AND p.authorization_ref IS NULL
+  AND r.processing_stage IN ('RECEIVED', 'EVALUATED')
+  AND (r.created_at <= UTC_TIMESTAMP(6) - INTERVAL 10 MINUTE
+       OR r.auto_recovery_attempts >= 3
+       OR (r.auto_recovery_attempts > 0 AND r.auto_recovery_next_attempt_at IS NULL))
+ORDER BY r.created_at, r.request_id;
+```
 
 ### 대조 SQL
 
