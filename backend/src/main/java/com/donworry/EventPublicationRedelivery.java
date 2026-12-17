@@ -9,9 +9,14 @@ import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
@@ -19,6 +24,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.modulith.events.EventPublication;
 import org.springframework.modulith.events.EventPublication.Status;
 import org.springframework.modulith.events.IncompleteEventPublications;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -40,7 +46,8 @@ public class EventPublicationRedelivery implements SmartLifecycle {
     private final Policy insiderReport;
     private final boolean refundEnabled;
     private final String insiderReportEventType;
-    private boolean startupComplete;
+    private FutureTask<Void> startupRecovery;
+    private Thread startupThread;
     private volatile boolean running;
 
     EventPublicationRedelivery(
@@ -68,13 +75,33 @@ public class EventPublicationRedelivery implements SmartLifecycle {
 
     @Override
     public synchronized void start() {
-        if (!startupComplete) {
+        if (startupRecovery == null) {
+            long deadline = System.nanoTime() + STARTUP_WAIT.toNanos();
+            startupRecovery = new FutureTask<>(() -> {
+                try {
+                    recoverPreviousPublications(deadline);
+                    return null;
+                } catch (RuntimeException e) {
+                    log.error("기동 이벤트 복구 실패 타입={}", e.getClass().getSimpleName());
+                    throw e;
+                }
+            });
+            startupThread = Thread.ofVirtual()
+                    .name("event-publication-recovery")
+                    .start(() -> {
+                        startupRecovery.run();
+                        observeStartupOutcomes();
+                    });
             try {
-                recoverPreviousPublications();
-                startupComplete = true;
+                startupRecovery.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+            } catch (TimeoutException e) {
+                log.warn("기동 이벤트 복구 대기 한도 도달 대기시간={}", STARTUP_WAIT);
             } catch (InterruptedException e) {
+                startupRecovery.cancel(true);
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException("이전 프로세스의 이벤트 복구가 중단됐습니다", e);
+            } catch (ExecutionException e) {
+                throw new IllegalStateException("이전 프로세스의 이벤트 복구가 실패했습니다", e.getCause());
             }
         }
         running = true;
@@ -88,6 +115,7 @@ public class EventPublicationRedelivery implements SmartLifecycle {
     @Override
     public synchronized void stop() {
         running = false;
+        if (startupThread != null) startupThread.interrupt();
     }
 
     @Override
@@ -96,6 +124,10 @@ public class EventPublicationRedelivery implements SmartLifecycle {
     }
 
     synchronized void recoverPreviousPublications() throws InterruptedException {
+        recoverPreviousPublications(System.nanoTime() + STARTUP_WAIT.toNanos());
+    }
+
+    private void recoverPreviousPublications(long deadline) throws InterruptedException {
         // The previous process is gone. New deliveries have publication dates at or after this startup boundary.
         int recovered = jdbc.update("""
                 UPDATE EVENT_PUBLICATION
@@ -105,7 +137,6 @@ public class EventPublicationRedelivery implements SmartLifecycle {
                        OR (STATUS = 'FAILED' AND COMPLETION_ATTEMPTS IS NULL))
                 """, Map.of("startedAt", Timestamp.from(startedAt)));
         log.info("이전 프로세스의 미완료 이벤트 복구 건수={}", recovered);
-        long deadline = System.nanoTime() + STARTUP_WAIT.toNanos();
         var firstPass = new RetryPass(startedAt, null, deadline);
         var secondPass = new RetryPass(startedAt, startedAt, deadline);
         for (var policy : List.of(general, refund, insiderReport)) retry(policy, firstPass);
@@ -135,24 +166,11 @@ public class EventPublicationRedelivery implements SmartLifecycle {
     }
 
     private void retry(Policy policy, RetryPass pass) throws InterruptedException {
-        if (pass.deadline() == 0 && !running) return;
+        if (pass.deadline() == 0 && (!running || !startupRecovery.isDone())) return;
         if (policy == refund && !refundEnabled) return;
         collectOutcomes();
 
-        List<FailedPublication> failed =
-                jdbc.query("""
-                SELECT ID, EVENT_TYPE, COMPLETION_ATTEMPTS, LAST_RESUBMISSION_DATE FROM EVENT_PUBLICATION
-                WHERE STATUS = 'FAILED' AND COMPLETION_DATE IS NULL AND PUBLICATION_DATE < :before
-                ORDER BY PUBLICATION_DATE, ID
-                """, Map.of("before", Timestamp.from(pass.publishedBefore())), (row, index) -> {
-                    var resubmitted = row.getTimestamp(4);
-                    return new FailedPublication(
-                            row.getString(1),
-                            row.getString(2),
-                            row.getInt(3),
-                            resubmitted == null ? null : resubmitted.toInstant());
-                });
-        var matching = failed.stream()
+        var matching = findFailed(pass.publishedBefore()).stream()
                 .filter(row -> policyFor(row.eventType()) == policy)
                 .toList();
         var withinLimit = matching.stream()
@@ -166,14 +184,21 @@ public class EventPublicationRedelivery implements SmartLifecycle {
                                 && !row.resubmittedAt().isBefore(pass.resubmittedAfter()))
                         .toList();
         int start = 0;
+        int remaining = BATCH_SIZE;
         while (start < eligible.size()) {
-            int end = Math.min(start + BATCH_SIZE - inFlight.size(), eligible.size());
+            int capacity = Math.min(BATCH_SIZE - inFlight.size(), remaining);
+            int end = Math.min(start + capacity, eligible.size());
             if (end == start || pass.hasExpired()) {
                 log.warn("이벤트 재전송 잔여 정책={} 미요청={} 처리중={}", policy.name, eligible.size() - start, inFlight.size());
                 return;
             }
-            dispatch(policy, eligible.subList(start, end));
-            if (pass.deadline() == 0) return;
+            int sent = dispatch(policy, eligible.subList(start, end), pass);
+            if (pass.deadline() == 0) {
+                remaining -= sent;
+                if (remaining == 0) return;
+                start = end;
+                continue;
+            }
             while (!inFlight.isEmpty() && !pass.hasExpired()) {
                 Thread.sleep(25);
                 collectOutcomes();
@@ -186,12 +211,29 @@ public class EventPublicationRedelivery implements SmartLifecycle {
         }
     }
 
-    private void dispatch(Policy policy, List<FailedPublication> batch) {
+    private List<FailedPublication> findFailed(Instant publishedBefore) {
+        return jdbc.query("""
+                SELECT ID, EVENT_TYPE, COMPLETION_ATTEMPTS, LAST_RESUBMISSION_DATE FROM EVENT_PUBLICATION
+                WHERE STATUS = 'FAILED' AND COMPLETION_DATE IS NULL AND PUBLICATION_DATE < :before
+                ORDER BY PUBLICATION_DATE, ID
+                """, Map.of("before", Timestamp.from(publishedBefore)), (row, index) -> {
+            var resubmitted = row.getTimestamp(4);
+            return new FailedPublication(
+                    row.getString(1),
+                    row.getString(2),
+                    row.getInt(3),
+                    resubmitted == null ? null : resubmitted.toInstant());
+        });
+    }
+
+    private int dispatch(Policy policy, List<FailedPublication> batch, RetryPass pass) {
         var ids = batch.stream().map(FailedPublication::id).collect(Collectors.toSet());
-        publications.resubmitIncompletePublications(publication -> publication.getStatus() == Status.FAILED
+        publications.resubmitIncompletePublications(publication -> !pass.hasExpired()
+                && publication.getStatus() == Status.FAILED
                 && !publication.isCompleted()
                 && publication.getCompletionAttempts() < policy.maxAttempts
-                && ids.contains(publication.getIdentifier().toString()));
+                && ids.contains(publication.getIdentifier().toString())
+                && canRead(publication));
 
         var result = outcomes(ids);
         int sent = 0;
@@ -204,23 +246,68 @@ public class EventPublicationRedelivery implements SmartLifecycle {
         }
         policy.submitted.increment(sent);
         log.info("이벤트 재전송 정책={} 요청={}", policy.name, sent);
+        int skipped = batch.size() - sent;
+        if (skipped > 0) {
+            log.warn("배치에서 전달하지 않은 이벤트 정책={} 건수={}", policy.name, skipped);
+        }
         collectOutcomes();
+        return sent;
+    }
+
+    private static boolean canRead(EventPublication publication) {
+        try {
+            // Decode before Modulith changes the status to RESUBMITTED.
+            return publication.getEvent() != null;
+        } catch (RuntimeException e) {
+            log.warn("이벤트 본문 읽기 실패 타입={}", e.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    private void observeStartupOutcomes() {
+        // After the startup deadline, observe deliveries already in flight independently of scheduling.
+        try {
+            while (!Thread.currentThread().isInterrupted()) {
+                synchronized (this) {
+                    if (!running || inFlight.isEmpty()) return;
+                    collectOutcomes();
+                    if (inFlight.isEmpty()) return;
+                }
+                Thread.sleep(250);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (RuntimeException e) {
+            log.error("기동 이벤트 결과 확인 실패 타입={}", e.getClass().getSimpleName());
+        }
     }
 
     private void collectOutcomes() {
         if (inFlight.isEmpty()) return;
         var result = outcomes(inFlight.keySet());
         var completed = new HashMap<Policy, Integer>();
+        var exhausted = new HashSet<Policy>();
         inFlight.entrySet().removeIf(entry -> {
             var outcome = result.get(entry.getKey());
             if (outcome == null) return true;
-            if (outcome.completed()) completed.merge(entry.getValue(), 1, Integer::sum);
+            var policy = entry.getValue();
+            if (outcome.completed()) completed.merge(policy, 1, Integer::sum);
+            if (outcome.failed() && outcome.attempts() >= policy.maxAttempts) exhausted.add(policy);
             return outcome.settled();
         });
         completed.forEach((policy, count) -> {
             policy.completed.increment(count);
             log.info("이벤트 재전송 완료 정책={} 완료={}", policy.name, count);
         });
+        if (!exhausted.isEmpty()) {
+            var failed = findFailed(Instant.now());
+            for (var policy : exhausted) {
+                int count = (int) failed.stream()
+                        .filter(row -> row.attempts() >= policy.maxAttempts && policyFor(row.eventType()) == policy)
+                        .count();
+                policy.recordExhausted(count);
+            }
+        }
     }
 
     private Map<String, Outcome> outcomes(Set<String> ids) {
@@ -259,7 +346,11 @@ public class EventPublicationRedelivery implements SmartLifecycle {
 
     private record Outcome(String id, int attempts, boolean completed, String status) {
         boolean settled() {
-            return completed || "FAILED".equals(status);
+            return completed || failed();
+        }
+
+        boolean failed() {
+            return "FAILED".equals(status);
         }
     }
 
