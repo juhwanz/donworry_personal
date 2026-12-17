@@ -113,7 +113,7 @@
 | --- | --- | --- |
 | `payments` | 결제 정본 (가맹점 · 금액 · 상태 · 승인번호) | |
 | `payment_orders` | 주문 단위 접수 — 같은 주문의 결제를 한 줄로 세움 | [#149](contracts.md#149-p5-cakeshop-결제-저장-제안) |
-| `payment_requests` | 결제 시도별 기록과 FDS 평가 단계 | [#149](contracts.md#149-p5-cakeshop-결제-저장-제안) |
+| `payment_requests` | 결제 시도별 기록, FDS 평가 단계, 미승인 요청 자동 복구 시도 | [#149](contracts.md#149-p5-cakeshop-결제-저장-제안) · [ADR-0091](../decisions/0091-payment-request-auto-recovery.md) |
 | `payment_actions` | 판정 뒤 결제 조치(매입 · 승인 취소) 실행 기록 | [#141](contracts.md#141-p5-직원-조치-저장-설계-초안) |
 | `payment_fds_recoveries` | FDS 평가가 오류로 끝난 결제의 복구 작업 | |
 | `payment_cancellation_requests` | 가맹점이 보낸 고객 취소 요청 | |

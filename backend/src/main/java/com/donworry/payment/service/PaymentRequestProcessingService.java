@@ -5,6 +5,7 @@ import com.donworry.fds.api.FdsEvaluationResponse;
 import com.donworry.fds.api.FdsResult;
 import com.donworry.payment.entity.*;
 import com.donworry.payment.repository.*;
+import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -18,6 +19,26 @@ public class PaymentRequestProcessingService {
     private final PaymentRequestRepository requests;
     private final PaymentAuthorizationService authorization;
     private final PaymentFdsRecoveryRepository recoveries;
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public int claimAutoRecovery(Long paymentId) {
+        var payment = payments.findByIdForUpdate(paymentId).orElseThrow();
+        var request = requests.findByPaymentIdForUpdate(paymentId).orElseThrow();
+        var now = Instant.now();
+        if (payment.getStatus() != PaymentStatus.PENDING
+                || payment.getAuthorizationRef() != null
+                || !request.canAutoRecover(
+                        now,
+                        now.minus(PaymentRequestRecovery.MAX_AGE),
+                        now.minus(PaymentRequestRecovery.ADMISSION_GRACE),
+                        PaymentRequestRecovery.MAX_ATTEMPTS)) return 0;
+        return request.startAutoRecovery(now.plus(PaymentRequestRecovery.RETRY_DELAY));
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void stopAutoRecovery(Long paymentId, int attempt) {
+        requests.findByPaymentIdForUpdate(paymentId).orElseThrow().stopAutoRecovery(attempt);
+    }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW, readOnly = true)
     public Optional<PaymentEvaluationInput> evaluationInput(Long paymentId) {
