@@ -8,6 +8,7 @@ import com.donworry.payment.entity.*;
 import com.donworry.payment.repository.*;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.*;
 import org.junit.jupiter.api.Tag;
@@ -15,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 @Tag("mariadb")
@@ -204,16 +206,25 @@ class PaymentRequestRealFlowMariaDbTests {
                     evaluation_result = 'ERROR', evaluation_error_code = 'TEST', evaluated_at = UTC_TIMESTAMP(6)
                 WHERE payment_id = ?
                 """, review);
-        var command = command();
-        long eligible = recoverablePayment(command);
-
-        recovery.recover();
+        long eligible = recoverablePayment(command());
+        var now = Instant.now();
+        var candidates = requests.findAutoRecoveryCandidates(
+                List.of(PaymentProcessingStage.RECEIVED, PaymentProcessingStage.EVALUATED),
+                PaymentStatus.PENDING,
+                now.minus(PaymentRequestRecovery.MAX_AGE),
+                now.minus(PaymentRequestRecovery.ADMISSION_GRACE),
+                PaymentRequestRecovery.MAX_ATTEMPTS,
+                now,
+                PageRequest.of(0, 1000));
+        assertThat(candidates).contains(eligible).doesNotContain(expired, review);
 
         for (long excluded : new long[] {expired, review}) {
+            recovery.recover(excluded);
             assertThat(requests.findByPaymentId(excluded).orElseThrow().getAutoRecoveryAttempts())
                     .isZero();
             assertThat(payments.findById(excluded).orElseThrow().getStatus()).isEqualTo(PaymentStatus.PENDING);
         }
+        recovery.recover(eligible);
         assertRecoveryCompleted(eligible);
     }
 
