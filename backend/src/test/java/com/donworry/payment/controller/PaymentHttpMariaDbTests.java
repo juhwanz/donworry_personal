@@ -15,6 +15,8 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.*;
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -497,11 +499,13 @@ class PaymentHttpMariaDbTests {
         assertThat(pending.body()).contains("PENDING").doesNotContain("INTERNAL_TEST_SECRET");
     }
     // 장애 응답은 내부 예외를 숨기고 같은 키 확인을 안내한다.
-    @Test
-    void processingFailure_returnsSafeProblem() throws Exception {
-        doThrow(new org.springframework.dao.DataAccessResourceFailureException("INTERNAL_TEST_SECRET"))
-                .when(evaluator)
-                .evaluate(any());
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void processingFailure_returnsSafeProblem(boolean connectionUnavailable) throws Exception {
+        var failure = connectionUnavailable
+                ? new org.springframework.transaction.CannotCreateTransactionException("INTERNAL_TEST_SECRET")
+                : new org.springframework.dao.DataAccessResourceFailureException("INTERNAL_TEST_SECRET");
+        doThrow(failure).when(evaluator).evaluate(any());
         var r = call(
                 "POST",
                 "/api/payments",

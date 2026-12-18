@@ -3,6 +3,7 @@ package com.donworry.payment.controller;
 import com.donworry.payment.service.*;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.*;
+import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
@@ -27,8 +28,8 @@ public class PaymentHttpExceptionHandler extends ResponseEntityExceptionHandler 
         return problem(409, e.getCode().name(), "기존 결제 요청과 충돌했습니다.");
     }
 
-    @ExceptionHandler(DataAccessException.class)
-    ResponseEntity<Object> unavailable(DataAccessException e) {
+    @ExceptionHandler({DataAccessException.class, CannotCreateTransactionException.class})
+    ResponseEntity<Object> unavailable(Exception e) {
         return problem(503, "PAYMENT_PROCESSING_UNAVAILABLE", "처리 결과를 확인할 수 없습니다. 같은 요청 키로 확인해주세요.");
     }
 

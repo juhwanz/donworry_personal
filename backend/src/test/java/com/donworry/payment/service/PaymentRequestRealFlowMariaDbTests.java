@@ -8,9 +8,11 @@ import com.donworry.payment.entity.*;
 import com.donworry.payment.repository.*;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.*;
+import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -336,5 +338,32 @@ class PaymentRequestRealFlowMariaDbTests {
                         Long.class,
                         receipt.paymentId()))
                 .isEqualTo(1);
+    }
+
+    // DB 기본 풀 한도보다 많은 동일 키 요청도 최초 평가와 금융 기록을 한 번만 반영한다.
+    @RepeatedTest(3)
+    void submit_whenTwelveConcurrentRequests_createsOnePayment() throws Exception {
+        var c = command();
+        var start = new CountDownLatch(1);
+
+        try (var pool = Executors.newFixedThreadPool(12)) {
+            var futures = new ArrayList<Future<PaymentRequestAdmission>>();
+
+            for (int i = 0; i < 12; i++) {
+                futures.add(pool.submit(() -> {
+                    start.await();
+                    return flow.submit(c);
+                }));
+            }
+            start.countDown();
+
+            var first = futures.getFirst().get(60, TimeUnit.SECONDS);
+
+            for (var future : futures) {
+                assertThat(future.get(60, TimeUnit.SECONDS).paymentId()).isEqualTo(first.paymentId());
+            }
+
+            assertRecoveryCompleted(first.paymentId());
+        }
     }
 }

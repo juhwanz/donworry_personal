@@ -6,6 +6,7 @@ import com.donworry.fds.repository.FdsEvaluationRepository;
 import com.donworry.fds.repository.FdsFailureAnalysisRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
@@ -17,8 +18,9 @@ public class FdsReevaluationService implements FdsReevaluationRequester {
     private final FdsEvaluator evaluator;
 
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public FdsEvaluationResponse reevaluate(FdsReevaluationRequest request) {
+        evaluations.lockCustomer(request.merchantId(), request.customerRef());
         var retried = evaluations.findByReevaluationRetryId(request.retryId());
         if (retried.isPresent()) return responseOf(retried.get(), request);
 
