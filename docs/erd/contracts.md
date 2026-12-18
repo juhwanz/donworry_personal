@@ -16,6 +16,7 @@
 | [#604 직원 접근 기록](#604-p1-보안-직원-접근-기록-2026-11-06) | `staff_access_events` | 직원 열람 허용 · 거부 기록, 원문 없음, 지우지 않음 |
 | [#647 계정 보안 정지](#647-p1-보안-직원-계정-보안-정지-2026-11-07) | `staff_account_locks` | 보안 정지 · 해제, 사람당 열린 정지 1개 |
 | **P2 fds** | | |
+| [#31 FDS 고객별 평가 잠금](#31-fds-고객별-평가-잠금) | `fds_customer_evaluation_locks` | 가맹점 · 고객별 평가 직렬화 |
 | [룰 변경 · 차단 해제](#룰-변경-요청과-차단-해제-기록) | `fds_rule_change_requests` · `fds_blocklist_entries` | 요청자 이름 사본 보존, 차단 해제 사유 · 시각 보존 |
 | [접근 탐지 확인](#계정-접근-이상-탐지-확인) | `fds_operator_access_detections` | 관리자가 탐지를 처음 확인한 시각 |
 | **P3 investigation** | | |
@@ -162,6 +163,14 @@ login_id는 복제 저장하지 않고 같은 트랜잭션에서 읽은 DB 계�
 행은 지우지 않는다(조사 기록).
 
 ## P2 fds
+
+### #31 FDS 고객별 평가 잠금
+
+[ADR-0092](../decisions/0092-fds-customer-evaluation-lock.md)에 따라 2026-12-18 주환이 승인한 P2 소유 테이블이다.
+
+- `lock_id` BIGINT AUTO_INCREMENT PK, `merchant_id` BIGINT NOT NULL, `customer_ref` VARCHAR(100) NOT NULL (`utf8mb4_bin`).
+- `(merchant_id, customer_ref)` UNIQUE. 가맹점 ID는 논리 참조이며 물리 FK를 두지 않는다.
+- 평가 트랜잭션이 첫 조회 전에 INSERT … ON DUPLICATE KEY UPDATE로 행의 배타 잠금을 획득한다. 행은 잠금 대상으로 재사용하며, 트랜잭션 종료 시 잠금이 풀린다. 업무 이력과 별도로 유지한다.
 
 ### 룰 변경 요청과 차단 해제 기록
 

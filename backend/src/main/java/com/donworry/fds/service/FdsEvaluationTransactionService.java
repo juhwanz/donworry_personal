@@ -15,6 +15,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -55,8 +56,9 @@ class FdsEvaluationTransactionService {
         this(evaluationRepository, null, null, null, JsonMapper.builder().build());
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public FdsEvaluationResponse evaluate(FdsEvaluationRequest request) {
+        evaluationRepository.lockCustomer(request.merchantId(), request.customerRef());
         var existing = evaluationRepository.findByEvaluationRequestId(request.evaluationRequestId());
         if (existing.isPresent()) {
             return responseOf(requireSameRequest(existing.get(), request));

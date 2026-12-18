@@ -44,13 +44,13 @@ public class FdsEvaluationService implements FdsEvaluator {
     }
 
     private FdsEvaluationResponse evaluateInternal(FdsEvaluationRequest request) {
-        if (demoError.isPresent()) {
-            var existing = evaluationRepository.findByEvaluationRequestId(request.evaluationRequestId());
-            if (existing.isPresent()) return responseOf(requireSameRequest(existing.get(), request));
-            var forced = demoError.flatMap(service -> service.failNext(request));
-            if (forced.isPresent()) return forced.get();
-        }
         try {
+            if (demoError.isPresent()) {
+                var existing = evaluationRepository.findByEvaluationRequestId(request.evaluationRequestId());
+                if (existing.isPresent()) return responseOf(requireSameRequest(existing.get(), request));
+                var forced = demoError.flatMap(service -> service.failNext(request));
+                if (forced.isPresent()) return forced.get();
+            }
             return transactionService.evaluate(request);
         } catch (DataIntegrityViolationException exception) {
             return evaluationRepository

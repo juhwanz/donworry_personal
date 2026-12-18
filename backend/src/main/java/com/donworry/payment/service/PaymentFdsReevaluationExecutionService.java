@@ -24,6 +24,7 @@ public class PaymentFdsReevaluationExecutionService {
 
     @Transactional(
             propagation = Propagation.REQUIRES_NEW,
+            isolation = Isolation.READ_COMMITTED,
             timeoutString = "${payment.fds-reevaluation.execution-timeout-seconds:15}")
     public PaymentFdsReevaluationExecution execute(Long paymentId, UUID retryId) {
         access.requireStaff();

@@ -13,13 +13,22 @@ import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface FdsEvaluationRepository
         extends JpaRepository<FdsEvaluation, Long>, JpaSpecificationExecutor<FdsEvaluation> {
 
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    // 같은 고객의 평가 트랜잭션이 커밋할 때까지 배타 잠금을 유지한다. 기존 행도 upsert로 잠근다.
+    @Modifying
+    @Query(value = """
+            INSERT INTO fds_customer_evaluation_locks (merchant_id, customer_ref)
+            VALUES (:merchantId, :customerRef)
+            ON DUPLICATE KEY UPDATE lock_id = lock_id
+            """, nativeQuery = true)
+    void lockCustomer(@Param("merchantId") Long merchantId, @Param("customerRef") String customerRef);
+
     List<FdsEvaluation> findByMerchantIdAndCustomerRefAndPaymentRequestedAtBetween(
             Long merchantId, String customerRef, Instant windowStart, Instant windowEnd);
 

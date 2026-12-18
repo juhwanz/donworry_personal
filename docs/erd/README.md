@@ -36,7 +36,7 @@
 
 ## 2. 테이블 소유
 
-표 69개를 담당별로 나눴습니다. "계약" 칸의 링크는 칸 단위 설명이 있는 곳입니다. 비어 있으면 아래 "더 읽을 문서"나 SQL을 봅니다.
+표 70개를 담당별로 나눴습니다. "계약" 칸의 링크는 칸 단위 설명이 있는 곳입니다. 비어 있으면 아래 "더 읽을 문서"나 SQL을 봅니다.
 
 > 🔒 표시는 업무 데이터가 아니라 **작업을 한 줄로 세우기 위한 잠금 행**입니다.
 
@@ -62,11 +62,12 @@
 
 더 읽을 문서: [관리 계정](../identity/129-admin-account-design.md) · [로그인 잠금](../identity/127-login-attempt-design.md) · [로그인 이력](../identity/147-login-history-design.md) · [신청](../identity/315-application-design.md) · [승인](../identity/315-approval-design.md) · [주소](../identity/354-pr1-application-design.md) · [키 · 연동](../identity/354-pr-b-key-design.md) · [상태 전환](../identity/131-status-transition.md) · [CakeShop 시드](../identity/246-cakeshop-provisioning.md)
 
-### P2 정후 — 이상거래 탐지 (`fds`, 15개)
+### P2 정후 — 이상거래 탐지 (`fds`, 16개)
 
 | 표 | 무엇을 담나 | 계약 |
 | --- | --- | --- |
 | `fds_evaluations` | 결제 한 건의 FDS 평가 결과 (위험 점수 · 판정) | |
+| `fds_customer_evaluation_locks` | 🔒 같은 가맹점 · 고객의 평가를 트랜잭션 단위로 직렬화하는 행 | [#31](contracts.md#31-fds-고객별-평가-잠금) |
 | `fds_rule_hits` | 그 평가에서 걸린 규칙과 근거 값 | |
 | `fds_failure_analyses` | FDS 평가가 오류로 끝났을 때 받은 보고와 분석 결과 | |
 | `fds_high_risk_countries` | 고위험 국가 목록 (규칙 입력값) | |

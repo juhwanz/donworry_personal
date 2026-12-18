@@ -26,6 +26,8 @@
 
 ## 목록
 
+개인 저장소 #31은 [0092 FDS 고객별 평가 잠금](0092-fds-customer-evaluation-lock.md)에서 다룬다. 상태는 채택이다.
+
 개인 저장소 #30은 [0091 미승인 결제 요청 자동 재개](0091-payment-request-auto-recovery.md)에서 다룬다. 상태는 채택이다.
 
 개인 저장소 #24: [0090 미완료 모듈 이벤트 공통 재전송](0090-event-publication-redelivery.md) — 채택.
