@@ -14,7 +14,7 @@ const mode = __ENV.DONWORRY_LOAD_TEST_MODE || "baseline";
 if ((__ENV.DONWORRY_LOAD_TEST_URL ?? origin) !== origin) {
   throw new Error("허용된 시험 주소는 http://127.0.0.1:18082입니다.");
 }
-if (!/^[a-f0-9]{32}$/.test(runId) || !["baseline", "smoke", "restart"].includes(mode)) {
+if (!/^[a-f0-9]{32}$/.test(runId) || !["baseline", "smoke", "short", "restart", "spike", "sustain"].includes(mode)) {
   throw new Error("실행 ID 또는 시나리오가 잘못됐습니다. run-payment-baseline.py로 실행하세요.");
 }
 
@@ -32,8 +32,8 @@ const key = loadTestKey();
 const postStarted = new Counter("payment_post_started");
 const postResponses = new Counter("payment_post_responses");
 const acceptedResponse = http.expectedStatuses(200, 202);
-const warmupSeconds = mode === "smoke" ? 2 : 60;
-const stageSeconds = mode === "smoke" ? 3 : 300;
+const warmupSeconds = mode === "smoke" ? 2 : mode === "short" ? 10 : 60;
+const stageSeconds = mode === "smoke" ? 3 : mode === "short" ? 30 : 300;
 
 function stage(rate, seconds, offset) {
   return {
@@ -47,15 +47,47 @@ function stage(rate, seconds, offset) {
   };
 }
 
+const profiles = {
+  spike: [
+    ["warmup", 10, 30],
+    ["rate_10", 10, 30],
+    ["rate_30", 30, 30],
+    ["rate_60", 60, 30],
+    ["spike_100", 100, 20],
+  ],
+  sustain: [
+    ["warmup", 10, 30],
+    ["sustain_60", 60, 300],
+    ["cooldown_10", 10, 30],
+  ],
+  restart: [["restart", 100, 20]],
+};
+const profile = profiles[mode] ?? [
+  ["warmup", 1, warmupSeconds],
+  ["rate_1", 1, stageSeconds],
+  ["rate_5", 5, stageSeconds],
+  ["rate_10", 10, stageSeconds],
+];
+const scenarios = {};
+const thresholds = {};
+let offset = 0;
+for (const [name, rate, duration] of profile) {
+  scenarios[name] = stage(rate, duration, offset);
+  if (mode === "spike" || mode === "sustain") {
+    // 시험 중 급격한 오류·부하 생성 누락이 관찰되면 다음 단계로 진행하지 않는다.
+    thresholds[`http_req_failed{scenario:${name}}`] = [
+      { threshold: "rate<0.10", abortOnFail: true, delayAbortEval: `${offset + 10}s` },
+    ];
+    thresholds[`dropped_iterations{scenario:${name}}`] = [
+      { threshold: `count<${Math.ceil(rate * duration * 0.10)}`, abortOnFail: true },
+    ];
+  }
+  offset += duration;
+}
+
 export const options = {
-  scenarios: mode === "restart" ? {
-    restart: stage(100, 20, 0),
-  } : {
-    warmup: stage(1, warmupSeconds, 0),
-    rate_1: stage(1, stageSeconds, warmupSeconds),
-    rate_5: stage(5, stageSeconds, warmupSeconds + stageSeconds),
-    rate_10: stage(10, stageSeconds, warmupSeconds + 2 * stageSeconds),
-  },
+  scenarios,
+  thresholds,
   discardResponseBodies: true,
   maxRedirects: 0,
   systemTags: ["scenario", "status", "expected_response"],
@@ -73,7 +105,7 @@ function uuid() {
 export default function () {
   const scenario = exec.scenario.name;
   const iteration = exec.scenario.iterationInTest;
-  const stageIndex = ["warmup", "rate_1", "rate_5", "rate_10"].indexOf(scenario);
+  const stageIndex = profile.findIndex(([name]) => name === scenario);
   const customerRef = scenario === "restart"
     ? (BigInt("0x" + runId.slice(0, 12)) * 10000n + BigInt(iteration)).toString()
     : String(1_000_000 + stageIndex * 100_000 + iteration);

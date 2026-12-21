@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """로컬 결제 부하를 실행하고 k6 표본과 전용 MariaDB의 거래 결과를 대조한다."""
 
 import argparse
@@ -6,12 +5,14 @@ import hashlib
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
 import time
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
+from threading import Event, Thread
 from urllib.parse import urlencode
 from urllib.request import ProxyHandler, build_opener
 from uuid import uuid4
@@ -19,6 +20,20 @@ from uuid import uuid4
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 RATES = {"warmup": 1, "rate_1": 1, "rate_5": 5, "rate_10": 10}
+PRESSURE_PLANS = {
+    "spike": {
+        "warmup": (10, 30),
+        "rate_10": (10, 30),
+        "rate_30": (30, 30),
+        "rate_60": (60, 30),
+        "spike_100": (100, 20),
+    },
+    "sustain": {
+        "warmup": (10, 30),
+        "sustain_60": (60, 300),
+        "cooldown_10": (10, 30),
+    },
+}
 SCRAPER = build_opener(ProxyHandler({}))
 
 
@@ -55,8 +70,10 @@ def compose_sql(query):
             "mariadb",
             "sh",
             "-c",
-            'MYSQL_PWD="$MARIADB_PASSWORD" exec mariadb --batch --skip-column-names '
-            '-u "$MARIADB_USER" "$MARIADB_DATABASE"',
+            (
+                'MYSQL_PWD="$MARIADB_PASSWORD" exec mariadb --batch --skip-column-names '
+                '-u "$MARIADB_USER" "$MARIADB_DATABASE"'
+            ),
         ],
         input=query,
         capture_output=True,
@@ -110,16 +127,21 @@ def capture_timer():
     return int(count), seconds
 
 
-def read_samples(path, smoke):
-    duration = {"warmup": 2 if smoke else 60}
-    duration.update(
-        {stage: 3 if smoke else 300 for stage in RATES if stage != "warmup"}
-    )
+def read_samples(path, mode):
+    if mode in PRESSURE_PLANS:
+        plan = PRESSURE_PLANS[mode]
+    else:
+        warmup = {"smoke": 2, "short": 10, "baseline": 60}[mode]
+        duration = {"smoke": 3, "short": 30, "baseline": 300}[mode]
+        plan = {
+            stage: (rate, warmup if stage == "warmup" else duration)
+            for stage, rate in RATES.items()
+        }
     stages = {}
-    for stage, rate in RATES.items():
+    for stage, (rate, duration) in plan.items():
         stages[stage] = {
             "target_rps": rate,
-            "duration_seconds": duration[stage],
+            "duration_seconds": duration,
             "posts_started": 0,
             "dropped_iterations": 0,
             "http_statuses": Counter(),
@@ -143,9 +165,7 @@ def read_samples(path, smoke):
                     stage["posts_started"] += int(value)
                 case "payment_post_responses":
                     stage["http_statuses"][tags["status"]] += int(value)
-                    finished = datetime.fromisoformat(
-                        point["time"].replace("Z", "+00:00")
-                    )
+                    finished = datetime.fromisoformat(point["time"])
                     last_post = (
                         finished if last_post is None else max(last_post, finished)
                     )
@@ -172,7 +192,9 @@ def payment_query(run_id):
 SELECT p.order_ref, p.status, COALESCE(f.result, 'NONE'),
        IF(c.status = 'COMPLETED', 1, 0), IF(s.status = 'SCHEDULED', 1, 0),
        CASE WHEN p.status = 'CAPTURED'
-            THEN TIMESTAMPDIFF(MICROSECOND, p.created_at, p.status_changed_at) END
+            THEN TIMESTAMPDIFF(MICROSECOND, p.created_at, p.status_changed_at) END,
+       IF(p.amount=1000 AND c.capture_amount=1000 AND s.gross_amount=1000
+          AND s.card_fee_amount=20 AND s.pg_fee_amount=20 AND s.settlement_amount=960, 1, 0)
 FROM merchants m
 JOIN payments p ON p.merchant_id = m.merchant_id
 LEFT JOIN fds_evaluations f ON f.evaluation_id = (
@@ -196,18 +218,20 @@ def payment_totals(run_id, stages):
             "fds_results": Counter(),
             "completed_captures": 0,
             "scheduled_settlements": 0,
+            "amount_mismatches": 0,
             "capture_times": [],
         }
         for name in stages
     }
     for row in compose_sql(payment_query(run_id)):
-        order, status, fds, captured, settled, micros = row.split("\t")
+        order, status, fds, captured, settled, micros, amounts_match = row.split("\t")
         stage = db[order.split("-")[2]]
         stage["orders"][order] += 1
         stage["payment_statuses"][status] += 1
         stage["fds_results"][fds] += 1
         stage["completed_captures"] += int(captured)
         stage["scheduled_settlements"] += int(settled)
+        stage["amount_mismatches"] += 1 - int(amounts_match)
         if micros != "NULL":
             stage["capture_times"].append(int(micros) / 1000)
 
@@ -227,12 +251,12 @@ def payment_totals(run_id, stages):
 
 
 def observe_payments(run_id, stages, last_post):
-    started = last_post or datetime.now(timezone.utc)
+    started = last_post or datetime.now(UTC)
     while True:
         totals = payment_totals(run_id, stages)
         unfinished = sum(stage["unfinished_payments"] for stage in totals.values())
         missing = sum(stage["missing_orders"] for stage in totals.values())
-        observed = (datetime.now(timezone.utc) - started).total_seconds()
+        observed = (datetime.now(UTC) - started).total_seconds()
         if unfinished == missing == 0 or observed >= 120:
             return totals, {
                 "observed_seconds": round(observed, 3),
@@ -243,20 +267,132 @@ def observe_payments(run_id, stages, last_post):
         time.sleep(min(2, 120 - observed))
 
 
+def observe_backlog(run_id, stop, path):
+    # 별도 MariaDB 클라이언트의 5초 주기 읽기 전용 관찰이다.
+    query = f"""
+SELECT COUNT(*), COALESCE(SUM(p.status='PENDING'),0), COALESCE(SUM(p.status='CAPTURED'),0),
+       COALESCE(SUM(p.status='HELD'),0),
+       COALESCE(TIMESTAMPDIFF(MICROSECOND,MIN(CASE WHEN p.status='PENDING' THEN p.created_at END),UTC_TIMESTAMP(6)),0)
+FROM payments p JOIN merchants m ON m.merchant_id=p.merchant_id
+WHERE m.merchant_code='CAKESHOP' AND p.order_ref LIKE 'K6-{run_id}-%';
+SELECT COUNT(*) FROM settlements WHERE status='SCHEDULED' AND scheduled_at<=UTC_TIMESTAMP(6);
+SELECT COUNT(*) FROM settlement_refund_adjustments WHERE status='PENDING';
+SELECT COUNT(*) FROM payment_cancellations WHERE status IN ('PROCESSING','UNKNOWN');
+SHOW GLOBAL STATUS WHERE Variable_name IN ('Innodb_row_lock_current_waits','Innodb_row_lock_waits','Innodb_row_lock_time','Threads_running');
+"""
+    with path.open("w") as output:
+        while not stop.is_set():
+            sample = {"sampled_at": datetime.now(UTC).isoformat()}
+            try:
+                payments, due, refunds, cancellations, *status = compose_sql(query)
+                stored, pending, captured, held, age = map(int, payments.split("\t"))
+                sample.update(
+                    stored=stored,
+                    pending=pending,
+                    captured=captured,
+                    held=held,
+                    oldest_pending_ms=age / 1000,
+                    due_settlements=int(due),
+                    pending_refund_adjustments=int(refunds),
+                    pending_cancellations=int(cancellations),
+                    database_status={
+                        name: int(value)
+                        for name, value in (row.split("\t") for row in status)
+                    },
+                )
+            except (
+                OSError,
+                ValueError,
+                subprocess.CalledProcessError,
+                subprocess.TimeoutExpired,
+            ) as error:
+                sample["error"] = type(error).__name__
+            output.write(json.dumps(sample) + "\n")
+            output.flush()
+            stop.wait(5)
+
+
+def normal_results(stages, payments):
+    return all(
+        stage["posts_started"] > 0
+        and stage["dropped_iterations"] == 0
+        and stage["http_error_rate"] == 0
+        and payment["payment_statuses"]["CAPTURED"] == stage["posts_started"]
+        and payment["fds_results"]["ALLOW"] == stage["posts_started"]
+        and payment["completed_captures"]
+        == payment["scheduled_settlements"]
+        == stage["posts_started"]
+        and payment["amount_mismatches"] == 0
+        and payment["duplicate_payments"] == payment["unexpected_orders"] == 0
+        for name, stage in stages.items()
+        for payment in (payments[name],)
+    )
+
+
+def audit_existing(output):
+    previous = json.loads((output / "report.json").read_text())
+    run_id = previous["run_id"]
+    if not isinstance(run_id, str) or not re.fullmatch(r"[a-f0-9]{32}", run_id):
+        raise ValueError("기존 측정의 실행 ID가 잘못됐습니다.")
+    payments = payment_totals(run_id, previous["http"])
+    unfinished_events = int(
+        compose_sql(
+            "SELECT COUNT(*) FROM EVENT_PUBLICATION WHERE COMPLETION_DATE IS NULL"
+        )[0]
+    )
+    verified = normal_results(previous["http"], payments) and unfinished_events == 0
+    report = {
+        "run_id": run_id,
+        "checked_at": datetime.now(UTC).isoformat(),
+        "payments": payments,
+        "unfinished_event_publications": unfinished_events,
+        "verified": verified,
+    }
+    path = output / "audit.json"
+    path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+    print(f"시험 DB 거래 재대조: {path}")
+    return int(not verified)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("output", type=Path, help="이 실행의 결과를 저장할 새 디렉터리")
     parser.add_argument(
+        "output", type=Path, help="새 실행 결과 또는 재대조할 기존 결과 디렉터리"
+    )
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
         "--smoke", action="store_true", help="단계당 3초만 계약과 집계 확인"
     )
+    modes.add_argument(
+        "--short", action="store_true", help="예열 10초, 단계당 30초로 관찰 실험"
+    )
+    modes.add_argument(
+        "--spike", action="store_true", help="10→30→60→100건/초 순간 급증 실험"
+    )
+    modes.add_argument("--sustain", action="store_true", help="60건/초 5분 유지 실험")
+    modes.add_argument(
+        "--audit-existing",
+        action="store_true",
+        help="기존 결과의 거래 금액과 미완료 이벤트를 읽기 전용으로 재대조",
+    )
     args = parser.parse_args()
+    if args.audit_existing:
+        return audit_existing(args.output)
 
     args.output.mkdir(parents=True)
     samples_path = args.output.resolve() / "k6.jsonl"
     run_id = uuid4().hex
+    mode = next(
+        (
+            name
+            for name in ("smoke", "short", "spike", "sustain")
+            if getattr(args, name)
+        ),
+        "baseline",
+    )
     metadata = {
         "run_id": run_id,
-        "mode": "smoke" if args.smoke else "baseline",
+        "mode": mode,
         "commit": read_command("git", "-C", str(REPO), "rev-parse", "HEAD"),
         "k6_version": read_command("k6", "version"),
         "host": platform.platform(),
@@ -277,25 +413,38 @@ def main():
     env.update(
         DONWORRY_LOAD_TEST_RUN_ID=run_id, DONWORRY_LOAD_TEST_MODE=metadata["mode"]
     )
-    result = subprocess.run(
-        [
-            "k6",
-            "run",
-            "--quiet",
-            "--out",
-            f"json={samples_path}",
-            str(HERE / "payment-baseline.js"),
-        ],
-        cwd=REPO,
-        env=env,
-        check=False,
-    )
-    if not samples_path.exists():
-        return result.returncode or 1
-    stages, last_post = read_samples(samples_path, args.smoke)
-    payments, recovery = observe_payments(run_id, stages, last_post)
-    # Prometheus는 5초마다 수집하므로 마지막 DB 대조 뒤에도 새 표본을 기다린다.
-    time.sleep(6)
+    stop = Event()
+    observer = None
+    if mode in PRESSURE_PLANS:
+        observer = Thread(
+            target=observe_backlog,
+            args=(run_id, stop, args.output / "db-backlog.jsonl"),
+        )
+        observer.start()
+    try:
+        result = subprocess.run(
+            [
+                "k6",
+                "run",
+                "--quiet",
+                "--out",
+                f"json={samples_path}",
+                str(HERE / "payment-baseline.js"),
+            ],
+            cwd=REPO,
+            env=env,
+            check=False,
+        )
+        if not samples_path.exists():
+            return result.returncode or 1
+        stages, last_post = read_samples(samples_path, mode)
+        payments, recovery = observe_payments(run_id, stages, last_post)
+        # Prometheus는 5초마다 수집하므로 마지막 DB 대조 뒤에도 새 표본을 기다린다.
+        time.sleep(6)
+    finally:
+        stop.set()
+        if observer is not None:
+            observer.join()
     captures_after, seconds_after = capture_timer()
     timer_count = captures_after - captures_before
     report = {
@@ -314,19 +463,7 @@ def main():
     report_path = args.output / "report.json"
     report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
     print(f"결제 부하 측정 결과: {report_path}")
-    normal = all(
-        stage["posts_started"] > 0
-        and stage["http_error_rate"] == 0
-        and payment["payment_statuses"]["CAPTURED"] == stage["posts_started"]
-        and payment["fds_results"]["ALLOW"] == stage["posts_started"]
-        and payment["completed_captures"]
-        == payment["scheduled_settlements"]
-        == stage["posts_started"]
-        and payment["duplicate_payments"] == payment["unexpected_orders"] == 0
-        for name, stage in stages.items()
-        for payment in (payments[name],)
-    )
-    return result.returncode or int(not normal)
+    return result.returncode or int(not normal_results(stages, payments))
 
 
 if __name__ == "__main__":
@@ -337,5 +474,5 @@ if __name__ == "__main__":
         sys.exit(
             f"외부 명령 실패 ({exc.returncode}). 시험 Compose와 실행 도구를 확인하세요."
         )
-    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
         sys.exit(str(exc))
