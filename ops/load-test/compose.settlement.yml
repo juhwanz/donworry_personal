@@ -1,0 +1,11 @@
+# Use with compose.yml and compose.monitoring.yml, on an empty test volume.
+name: donworry-load-settlement
+
+services:
+  backend:
+    environment:
+      DONWORRY_SCHEDULING_ENABLED: "true"
+      SETTLEMENT_COMPLETION_ENABLED: "true"
+      SETTLEMENT_COMPLETION_CRON: "*/5 * * * * *"
+      SETTLEMENT_REFUND_RECEIVING_ENABLED: "true"
+      PAYMENT_REFUND_COMPLETION_ENABLED: "true"
